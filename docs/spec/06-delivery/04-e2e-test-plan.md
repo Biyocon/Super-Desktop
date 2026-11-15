@@ -1461,7 +1461,7 @@ identify the platform validation still needed.
 - **Specs linked**: `04-ux/08-component-spec.md`
 - **Acceptance**: C (switch sessions), data safety
 - **Milestone**: M2
-- **Status**: Unit-covered (`session-select-stale-read.test.mjs`, `session-window-cache-race.test.mjs`, `full-transcript-refresh-race.test.mjs`); assembled Electron journey outstanding.
+- **Status**: Unit-covered (`session-select-stale-read.test.mjs`, `session-window-cache-race.test.mjs`, `full-transcript-refresh-race.test.mjs`); controlled production-renderer Electron fixture passes (`pnpm test:e2e:session-window-cache-race`). Full workspace UI journey remains outstanding.
 
 #### E2E-207: Open large and long sessions through bounded transcript windows
 

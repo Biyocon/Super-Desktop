@@ -726,7 +726,7 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 - **链接规格**：`04-ux/08-component-spec.md`
 - **验收**：C（切换会话）、数据安全
 - **里程碑**：M2
-- **状态**：单元测试覆盖（`session-select-stale-read.test.mjs`、`session-window-cache-race.test.mjs`、`full-transcript-refresh-race.test.mjs`）；完整 Electron 场景待验证。
+- **状态**：单元测试覆盖（`session-select-stale-read.test.mjs`、`session-window-cache-race.test.mjs`、`full-transcript-refresh-race.test.mjs`）；受控生产渲染器 Electron fixture 通过（`pnpm test:e2e:session-window-cache-race`）。完整工作区 UI 场景仍待验证。
 
 #### E2E-011a：新会话，而另一个会话仍在流式传输
 
