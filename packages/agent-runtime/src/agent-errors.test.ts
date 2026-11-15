@@ -244,6 +244,21 @@ describe("classifyAgentError", () => {
     });
   });
 
+  it("does not retry Volcengine overdue balance responses", () => {
+    for (const status of [400, 403, 429]) {
+      expect(classifyAgentError(`${status}: {"error":{"code":"AccountOverdueError","message":"The request failed because your account has an overdue balance."}}`))
+        .toMatchObject({ code: "PROVIDER_ERROR", retriable: false });
+    }
+    expect(classifyAgentError(Object.assign(new Error("Volcengine request failed"), {
+      status: 429,
+      code: "AccountOverdueError",
+    }))).toMatchObject({ code: "PROVIDER_ERROR", retriable: false });
+    expect(classifyAgentError("429: account has an overdue balance"))
+      .toMatchObject({ code: "PROVIDER_ERROR", retriable: false });
+    expect(classifyAgentError("429: account balance is low"))
+      .toMatchObject({ code: "PROVIDER_RATE_LIMITED", retriable: true });
+  });
+
   it("treats malformed requests as non-retriable provider errors", () => {
     expect(classifyAgentError('400: {"error":"unknown parameter"}'))
       .toMatchObject({ code: "PROVIDER_ERROR", retriable: false });

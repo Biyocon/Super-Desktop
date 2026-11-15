@@ -168,6 +168,11 @@ the provider message in both phases, so a generic 429 body still enters the
 429 budget while known non-retryable classifications remain terminal. The main
 session and builtin subagents use the same controller and policy.
 
+Volcengine `AccountOverdueError` and its explicit overdue-balance message are
+terminal `PROVIDER_ERROR` responses even when the HTTP status is 429. They do
+not consume the rate-limit retry budget; unrelated balance messages retain
+their normal HTTP classification.
+
 429 retries are silent at the transcript lifecycle: no intermediate assistant
 error, lifecycle `error`, `turn_end`, `agent_end`, or duplicate assistant
 bubble reaches the UI. A normalized `status` event identifies the retry
