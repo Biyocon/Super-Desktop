@@ -1,5 +1,11 @@
 # 04. E2E Test Plan
 
+### E2E-USAGE-explicit-zero-cache
+
+- **Steps**: Convert Pi usage with zero cache reads or writes, replay it through the adapter, and repeat with missing, negative, and non-finite counters.
+- **Expected**: A supplied zero remains distinguishable from an unavailable counter; replay keeps the same known values.
+- **Status**: Unit-covered (`packages/agent-runtime/src/agent-messages.test.ts`); live provider acceptance outstanding.
+
 ## Super-Desktop internal Windows candidate qualification
 
 `WIN-SUPER-001`: run `node scripts/e2e-windows-package.mjs` against the final

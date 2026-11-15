@@ -526,6 +526,10 @@ estimate and the calibrated message estimate. This is a hard floor before the
 first calibration sample and prevents counting overhead twice after an
 unanchored residual has learned it.
 
+Pi usage conversion retains supplied finite, nonnegative cache-read and
+cache-write counters, including zero. Missing, negative, or non-finite values
+remain absent; previously stored absent counters are not filled with zero.
+
 The calibration still measures the two errors separately — per-character bias
 as a scale-free ratio over the guessed tail, and an unanchored residual as a
 ratio only for observations taken at a comparable scale (0.5×–2× of the

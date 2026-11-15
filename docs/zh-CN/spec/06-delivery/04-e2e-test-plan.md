@@ -1,5 +1,11 @@
 # 04. E2E 测试 Plan
 
+### E2E-USAGE-explicit-zero-cache
+
+- **步骤**：转换缓存读取或写入为零的 Pi 用量，并通过适配器重放；再检查缺失、负数和非有限计数。
+- **预期**：已提供的零与不可用计数保持可区分；重放保留相同的已知值。
+- **状态**：单元测试覆盖（`packages/agent-runtime/src/agent-messages.test.ts`）；真实提供商验收待完成。
+
 ## Super-Desktop Windows 内部候选验收
 
 `WIN-SUPER-001`：对最终 NSIS 解包内容运行 `node scripts/e2e-windows-package.mjs`，
