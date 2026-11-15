@@ -221,6 +221,29 @@ impl PluginManager {
         self.data_dir.join("plugins/data").join(sanitize_id(id))
     }
 
+    /// Keep a new plugin from sharing an installed plugin's storage paths.
+    /// Older registry rows may contain ids that the current validator rejects.
+    pub(crate) fn ensure_storage_identity_free(&self, id: &str) -> Result<()> {
+        let identity = storage_identity(id);
+        let Some(other) = self
+            .runtime
+            .iter()
+            .find(|p| p.id != id && storage_identity(&p.id) == identity)
+        else {
+            return Ok(());
+        };
+        if other.id.eq_ignore_ascii_case(id) {
+            bail!(
+                "PLUGIN_INVALID: id {id} differs from installed plugin {} only in letter case",
+                other.id
+            );
+        }
+        bail!(
+            "PLUGIN_INVALID: id {id} would share storage with installed plugin {}",
+            other.id
+        );
+    }
+
     pub fn list(&self) -> Vec<PluginSummary> {
         self.runtime
             .iter()
@@ -304,6 +327,7 @@ impl PluginManager {
     pub fn load_dev(&mut self, plugin_path: &str) -> Result<PluginSummary> {
         let path = PathBuf::from(plugin_path);
         let manifest = Self::read_manifest(&path)?;
+        self.ensure_storage_identity_free(&manifest.id)?;
         let now = Utc::now().to_rfc3339();
         let summary = PluginSummary {
             id: manifest.id.clone(),
@@ -445,4 +469,8 @@ impl PluginManager {
         }
         Ok(None)
     }
+}
+
+fn storage_identity(id: &str) -> String {
+    sanitize_id(id).trim_end_matches('.').to_ascii_lowercase()
 }

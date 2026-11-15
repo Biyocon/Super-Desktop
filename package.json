@@ -65,6 +65,7 @@
     "test:e2e:mcp-market": "node scripts/e2e-mcp-market.mjs",
     "test:e2e:skill-market": "node scripts/e2e-skill-market.mjs",
     "test:e2e:capability-move": "node scripts/e2e-capability-move.mjs",
+    "test:e2e:plugin-id-collision": "node scripts/e2e-plugin-id-collision.mjs",
     "test:e2e:plugin-import-deps": "node scripts/e2e-plugin-import-deps.mjs",
     "test:e2e:trusted-extensions": "node scripts/e2e-trusted-extensions.mjs",
     "test:e2e:collaboration": "node scripts/e2e-session-collaboration.mjs",

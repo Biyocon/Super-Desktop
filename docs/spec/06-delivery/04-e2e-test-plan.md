@@ -2677,6 +2677,14 @@ identify the platform validation still needed.
 - **Milestone**: M4
 - **Status**: Automated (protocol smoke: plugins.loadDev)
 
+#### E2E-PLUGIN-id-cannot-collide: Plugins with look-alike ids never share storage
+
+- **Preconditions**: Real host-core binary on a scratch data directory.
+- **Steps**: Install `e2e.foo_bar` and write data. Try install and development load with invalid characters, letter-case variants, trailing dots, and Windows device names. Rewrite the first registry row and manifest as a legacy `e2e.foo!bar`, restart the host, then try the valid alias `e2e.foo_bar` again.
+- **Expected**: Every conflicting or invalid id fails with `PLUGIN_INVALID`. The original files, data, and registry remain unchanged; a valid same-id reinstall remains possible.
+- **Specs linked**: `07-plugins/02-plugin-manifest-schema.md` §7
+- **Status**: Automated (`pnpm test:e2e:plugin-id-collision`, `scripts/e2e-plugin-id-collision.mjs`); unit coverage in `crates/host-core/src/plugins/manifest.rs` and `packages/plugin-sdk/src/index.test.ts`
+
 #### E2E-022A: Create a plugin from a template
 
 - **Preconditions**: App running; an empty folder available.

@@ -1342,6 +1342,14 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 - **里程碑**：M4
 - **状态**：自动（协议烟雾：plugins.loadDev）
 
+#### E2E-PLUGIN-id-cannot-collide：相似插件 id 不得共用存储
+
+- **前提条件**：真实 host-core 二进制文件及隔离的数据目录。
+- **步骤**：安装 `e2e.foo_bar` 并写入数据。分别尝试以非法字符、大小写变体、末尾句点和 Windows 设备名安装或开发加载插件。将首个注册记录和清单改写为旧版本允许的 `e2e.foo!bar`，重启宿主，再尝试有效别名 `e2e.foo_bar`。
+- **预期**：所有冲突或非法 id 均返回 `PLUGIN_INVALID`；原有文件、数据及注册记录不变，同一 id 的正常重新安装仍可进行。
+- **链接规格**：`07-plugins/02-plugin-manifest-schema.md` §7
+- **状态**：自动化（`pnpm test:e2e:plugin-id-collision`）；Rust、SDK 和开发工具单元测试覆盖。
+
 #### E2E-022A：从模板创建插件
 
 - **前提条件**：应用程序运行；一个可用的空文件夹。

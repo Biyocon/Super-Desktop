@@ -475,7 +475,7 @@ MVP may implement only:
 ## 7. Validation rules
 
 1. `schemaVersion` must be `1`
-2. `id` / `name` / `version` are required
+2. `id` / `name` / `version` / `main` are required. Plugin ids use only `[A-Za-z0-9._-]`, cannot be `.` or `..`, cannot end in `.`, and cannot start with a Windows device name (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`). Install and development load reject a new id whose sanitized, case-folded storage name matches an existing plugin, including a row from an older build. Existing rows and files keep their names. The devkit retains its stricter dotted lowercase id hint.
 3. Whether a manifest that declares `ui.panel` needs the `ui.panel` permission implicitly (auto-filled) or by explicit declaration is an **open question** (tracked in [08-meta/open-questions.md](../08-meta/open-questions.md))
 4. If `agentTools` are present, `agent.tool.register` must be declared
 5. Path fields must not use absolute paths or `..`
