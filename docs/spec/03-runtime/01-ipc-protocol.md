@@ -1310,7 +1310,10 @@ authorization code. `accountLabel` is a display string.
 - `project/cloneCheckout({ url, parentPath })`: `git clone` a public remote
   into an explicit parent folder and return `{ path, name }` without changing
   the active workspace; the Create project dialog uses it before it creates the
-  logical project group
+  logical project group. If the clone times out, it waits for confirmed process
+  closure before removing its newly created, incomplete destination and reporting
+  `TIMEOUT`. If closure cannot be confirmed, it leaves the destination in place;
+  an existing destination is never removed.
 - `project/openFolder(path)`: open a known project directory in the system file
   manager
 - `project/get()`: current workspace

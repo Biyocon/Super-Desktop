@@ -1063,7 +1063,7 @@ StrictMode 会在挂载时把 effect 跑两遍，第二次尝试会再开一个�
 
 - `project/open()`：系统目录选择器
 - `project/clone({ url })`：选择父目录，将 URL `git clone` 进去，并返回克隆后的工作区（由渲染器激活）
-- `project/cloneCheckout({ url, parentPath })`：将公共远程 `git clone` 到显式指定的父目录，返回 `{ path, name }`，不更改当前工作空间；新建项目对话框先用它克隆，再创建逻辑项目组
+- `project/cloneCheckout({ url, parentPath })`：将公共远程 `git clone` 到显式指定的父目录，返回 `{ path, name }`，不更改当前工作空间；新建项目对话框先用它克隆，再创建逻辑项目组。克隆超时时，仅在确认进程关闭后清理本次新建的不完整目标目录，然后报告 `TIMEOUT`。若无法确认进程关闭，则保留目标目录；已有目标目录绝不删除。
 - `project/openFolder(path)`：打开系统文件中已知的项目目录
 - `project/get()`：当前工作空间
 - `project/list()`：持久的项目记录，包括导入创建的条目

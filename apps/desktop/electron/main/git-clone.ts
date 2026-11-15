@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync, unlinkSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   isGitCloneRepoName,
@@ -22,34 +23,61 @@ export type GitCloneRunResult = {
   code: number;
   stderr: string;
   errorCode?: string;
+  /** True only when a timed-out child emitted `close` before resolution. */
+  closedAfterTimeout?: boolean;
 };
+
+/**
+ * How long a timed-out clone may take to exit after SIGTERM before it is
+ * force-killed. Only `close` confirms that git and helpers holding its stdio
+ * have exited; a bounded fallback result forbids destination cleanup.
+ */
+export const GIT_CLONE_KILL_GRACE_MS = 15 * 1000;
+const GIT_CLONE_FORCE_CLOSE_MS = 2 * 1000;
 
 export function runGitClone(
   cwd: string,
   args: string[],
   timeoutMs = GIT_CLONE_TIMEOUT_MS,
+  options: { command?: string; killGraceMs?: number; forceCloseMs?: number } = {},
 ): Promise<GitCloneRunResult> {
+  const killGraceMs = options.killGraceMs ?? GIT_CLONE_KILL_GRACE_MS;
+  const forceCloseMs = options.forceCloseMs ?? GIT_CLONE_FORCE_CLOSE_MS;
   return new Promise((resolveResult) => {
-    const child = spawn("git", args, {
+    const child = spawn(options.command ?? "git", args, {
       cwd,
       env: process.env,
       windowsHide: true,
     });
     let stderr = "";
     let settled = false;
+    let timedOut = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let forceCloseTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (result: GitCloneRunResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
+      clearTimeout(forceCloseTimer);
       resolveResult(result);
     };
+    const timedOutResult = (closedAfterTimeout: boolean): GitCloneRunResult => ({
+      code: 1,
+      stderr: "git clone timed out",
+      errorCode: "TIMEOUT",
+      closedAfterTimeout,
+    });
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGTERM");
-      finish({
-        code: 1,
-        stderr: "git clone timed out",
-        errorCode: "TIMEOUT",
-      });
+      // Resolving before the process tree is gone would let the caller
+      // clean the destination while git still writes to it (on Windows
+      // `kill` is TerminateProcess and leaves helpers running).
+      graceTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+        forceCloseTimer = setTimeout(() => finish(timedOutResult(false)), forceCloseMs);
+      }, killGraceMs);
     }, timeoutMs);
     child.stderr?.on("data", (chunk) => {
       stderr += String(chunk);
@@ -63,9 +91,39 @@ export function runGitClone(
       });
     });
     child.on("close", (code) => {
-      finish({ code: code ?? 1, stderr });
+      finish(timedOut ? timedOutResult(true) : { code: code ?? 1, stderr });
     });
   });
+}
+
+function pathEntryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * A timed-out clone leaves the half-built checkout git was killed inside;
+ * keeping it makes every retry of the same name hit CONFLICT until the user
+ * finds and deletes the residue by hand. Only called for a destination that
+ * was absent before git started, so everything there belongs to this clone.
+ * A symlink at the destination is unlinked instead of recursed into.
+ */
+async function removeIncompleteClone(dest: string): Promise<void> {
+  try {
+    if (lstatSync(dest).isSymbolicLink()) unlinkSync(dest);
+    else await rm(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    // ENOENT: the clone died before creating anything.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    console.warn("[git-clone] could not remove incomplete clone after timeout", {
+      code: (error as NodeJS.ErrnoException).code,
+    });
+  }
 }
 
 export async function cloneGitRepository(input: {
@@ -105,7 +163,8 @@ export async function cloneGitRepository(input: {
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
     throw codedError("INVALID_ARGUMENT", "Enter a git repository URL");
   }
-  if (existsSync(dest)) {
+  // `existsSync` follows symlinks, so it misses a dangling destination link.
+  if (pathEntryExists(dest)) {
     throw codedError("CONFLICT", `"${name}" already exists in that folder`);
   }
   const run = input.run ?? runGitClone;
@@ -114,6 +173,7 @@ export async function cloneGitRepository(input: {
     throw codedError("NOT_FOUND", "Git is not installed");
   }
   if (result.errorCode === "TIMEOUT") {
+    if (result.closedAfterTimeout) await removeIncompleteClone(dest);
     throw codedError("TIMEOUT", "git clone timed out");
   }
   if (result.code !== 0) {

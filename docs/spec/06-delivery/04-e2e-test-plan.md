@@ -13817,6 +13817,16 @@ plugin-form fixtures in an isolated temporary directory at runtime.
 - **Status**: Unit-covered (`apps/desktop/test/git-clone.test.mjs`)
 
 
+#### E2E-CLONE-timeout-cleans-only-owned-destination
+
+- **Preconditions**: An isolated parent directory and a clone fixture that can time out while Git or a helper still holds the destination open.
+- **Steps**: Start the clone, trigger its timeout, wait for the owned child tree to close, and retry the same name. Repeat with a destination that existed before the request and with a dangling symlink.
+- **Expected**: The timed-out request reports `TIMEOUT` and removes its own incomplete directory before the retry when process closure is confirmed. Unconfirmed closure leaves the directory in place. A pre-existing destination is preserved. A symlink is unlinked without recursing into its target. A cleanup failure is logged without deleting unrelated files.
+- **Specs linked**: `03-runtime/01-ipc-protocol.md` §9
+- **Acceptance**: D (workspace), data safety
+- **Milestone**: M5
+- **Status**: Unit-covered (`apps/desktop/test/git-clone.test.mjs`); native process lifecycle remains a platform validation.
+
 #### E2E-258: Create project dialog can start from a git repository
 
 - **Preconditions**: The Create project dialog opens from the Projects heading
