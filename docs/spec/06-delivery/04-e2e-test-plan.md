@@ -1447,6 +1447,16 @@ identify the platform validation still needed.
 - **Milestone**: M2
 - **Status**: Source-level regression covered; full visual scenario Draft
 
+#### E2E-TRANSCRIPT-stale-read-edit-race
+
+- **Preconditions**: An isolated session fixture with a delayed bounded detail read, an idle edit, a second project requiring workspace alignment, and a running session with a live tail.
+- **Steps**: Hold the detail read, change the idle transcript and history window during the read or alignment, then release the stale response. Repeat from an empty cache, with an unchanged cache, and with a full-history read while a newer streaming snapshot arrives.
+- **Expected**: The edit and its window remain visible and cached; unchanged reads hydrate normally; running sessions retain their live tail. The full-history caller receives its response without replacing the newer cache.
+- **Specs linked**: `04-ux/08-component-spec.md`
+- **Acceptance**: C (switch sessions), data safety
+- **Milestone**: M2
+- **Status**: Unit-covered (`session-select-stale-read.test.mjs`, `session-window-cache-race.test.mjs`, `full-transcript-refresh-race.test.mjs`); assembled Electron journey outstanding.
+
 #### E2E-207: Open large and long sessions through bounded transcript windows
 
 - **Preconditions**: A session contains a message with at least 50 MB of text

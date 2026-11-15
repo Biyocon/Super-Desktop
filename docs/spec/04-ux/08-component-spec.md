@@ -469,6 +469,10 @@ visually distinct from list content.
   transcript prefetch. Selection reuses an in-flight or recent cached result,
   revalidates it in the background, and never waits for an older superseded
   session read before starting the latest read.
+- A bounded or full transcript read cannot replace a newer idle edit or
+  streaming snapshot in the session cache. Selection keeps an idle edit made
+  during workspace alignment or the read, including its history window. A
+  running session still merges its live tail; the reader receives its response.
 - On Windows/Linux, click the PI-Desktop brand to return the main pane to the
   chat home while preserving the active conversation and workspace; macOS
   intentionally omits this brand control from the sidebar header
