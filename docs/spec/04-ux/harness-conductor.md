@@ -31,6 +31,10 @@ IDs. Multi-entry fields use one item per line. Paths are repository-relative,
 use `/`, and cannot contain wildcards, parent traversal, aliases or `.git`.
 Main, runtime and host independently validate the submitted mandate; the renderer
 cannot choose an executable, container image, project path or provider credential.
+Each input material path is read completely through the host Read tool and stored
+as the file's LF-normalized text, without the Read header or line-number prefixes,
+so engine-owned excerpts for a cited line N contain file line N. A truncated,
+clipped, malformed or empty read refuses the entry (`CONDUCTOR_MATERIAL_INCOMPLETE`).
 
 The initial fixed catalog is `node-tests`, using a cached digest-pinned Linux
 Node image with `/usr/local/bin/node --test --test-isolation=none`. It does not

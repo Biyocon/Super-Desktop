@@ -10,6 +10,9 @@
   source lineage and cleanup; reading/reopening history never replays execution.
 - Remove misleading builtin-to-specialist portrait aliases and unused role
   placeholders from ordinary Tasks without losing identities or resumed chains.
+- Capture input material as the file's LF-normalized text instead of the host
+  Read window (`[path#TAG]` header and `N:` prefixes), so critic excerpts for a
+  cited line N show file line N. Malformed or empty windows are refused.
 - UI has nine locale catalogs. Local API-chain, real Docker verification,
   component/controller and isolated native whole-app checks pass. Final committed
   candidate/fork qualification remains required. No live-model acceptance is claimed.
