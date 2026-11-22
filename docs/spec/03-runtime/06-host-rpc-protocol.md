@@ -317,7 +317,10 @@ to later refresh and inference; the vendor picker does not collect them.
   contains the latest matching Task tool-call projection from the same canonical
   transcript. It is capped separately and does not widen the window or alter its
   cursors. Ordinary and uncapped reads omit this navigation-only field.
-- `session.delete`
+- `session.delete` refuses a session with a running turn as `CONFLICT` before
+  removing the session row, transcript, or side data. The check and deletion
+  share the host RPC lock; an idle or unknown session retains its existing
+  `{ ok: boolean }` result.
 - `session.getScratchPath` — the session's scratch directory (D114), created
   on demand
 - `session.rename({ id, title })` trims and validates the title at the host
@@ -441,7 +444,9 @@ Electron main after plugin permission and manifest-source checks:
   read only the calling plugin's active imported sessions
 - `plugin.session.rename` — rename an owned active imported session
 - `plugin.session.delete` — `trash` hides and retains the transcript; `purge`
-  removes it and permits re-import
+  removes it and permits re-import. Both modes refuse a running turn with
+  `CONFLICT` after checking plugin ownership, so another plugin still receives
+  `NOT_FOUND` rather than learning that the session exists.
 - `plugin.usage.listTurns` — keyset page of completed-turn facts (identifiers
   and token counters, never a message body) for non-deleted sessions. Gated
   in Electron main by `usage.read`. Additive; no protocol version bump.

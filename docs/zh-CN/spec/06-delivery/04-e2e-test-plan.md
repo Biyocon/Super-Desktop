@@ -6122,8 +6122,19 @@ eleven-tool-round desktop paths are verified by
 - **里程碑**：M6+
 - **状态**：部分自动化 —— `apps/desktop/test/project-delete.test.mjs` 固定了两个菜单在传入项目
   当前运行会话 id 的情况下都能到达对话框、对话框的运行中会话行与“停止任务并删除”标签、abort 循环
-  先于 `deleteProject` 执行、`CONFLICT` 兜底路径，以及所有已发布语言包中的新文案；端到端旅程仍为
-  草稿
+  先于 `deleteProject` 执行、`CONFLICT` 兜底路径，以及所有已发布语言包中的新文案。
+  `apps/desktop/test/manual-compaction-project-remove.test.mjs` 覆盖项目删除期间的进程级压缩
+  标记，包括丢失压缩响应的情况；端到端旅程仍为草稿
+
+### E2E-SESSION-delete-running-turn
+
+- **前提条件**：一个仍在流式输出的会话、一个空闲会话，两者都出现在侧边栏。
+- **步骤**：确认删除运行中的会话，然后同时选中两个会话并执行批量删除。另在侧边栏检查与主进程删除之间启动轮次，重复操作。
+- **预期**：运行中的会话及其转录本保留，其行和当前选择仍可用，并显示本地化提示。空闲会话可以删除；仅当活动会话确实已删除时才进行后备导航。排队中的提示与删除不能越过会话操作锁。
+- **补充场景**：手动压缩配置期间排队的删除先等待会话操作锁，在压缩标记出现后返回 `AGENT_BUSY`。传输超时后，删除与提示仍受阻，直到 sidecar 状态读取确认空闲。sidecar 仍可能写入该会话时，不执行宿主删除流程。
+- **链接规格**：`03-runtime/01-ipc-protocol.md` §会话、`04-ux/08-component-spec.md` §3.9。
+- **验收**：F（持久化）、品质。
+- **状态**：部分自动化 —— `apps/desktop/test/session-delete-running-guard.test.mjs` 使用并发轮次和删除操作运行生产 IPC 处理器；`rpc::tests::session_delete_refuses_running_turn_and_preserves_transcript` 验证宿主 RPC 与持久转录本；`packages/host-runtime/src/runtime-service.test.ts` 与 `apps/pi-host/src/host-operations.test.ts` 检查远端压缩准入、忙碌状态与删除；`apps/pi-host/src/remote-session-delete-ws.test.ts` 使用内存宿主与 sidecar 通过真实本地 RACP-WS 连接验证拒绝和后续成功；`apps/desktop/test/remote-backend.test.mjs` 检查远程桌面的错误转换；`pnpm test:e2e:session-delete-running` 在隔离的 Electron 中测试生产 store 与 Sidebar 组件，包括单项拒绝、竞态拒绝、混合批量删除和本地化提示。`pnpm test:e2e:remote-host` 使用真实 pi-host、sidecar 和 host-core 进程覆盖空闲会话删除。使用这些进程验证运行中轮次的删除拒绝，以及打包应用验证，仍为草稿。
 
 ### E2E-SESSION-two-click-delete-arms-first
 
@@ -9055,9 +9066,11 @@ the latest destination. These assertions measure work counts, not device FPS.
 | `composer/commands` 失败时输入 `/compact` | 提交被拒绝并显示 `chat.slashCommandSourceUnavailable`，草稿保留，没有任何提示词进入会话。失败的读取不入缓存，因此下一次发送会重试。 |
 | 指令源缓存仍热 | 内置指令仍在本地分发；模板与未知别名仍走提示词路径。 |
 | 手动压缩超过其传输超时 | 宿主重新读取持久化压缩记录：发现新检查点已落盘就报告成功并记录该不一致，未落盘则原样抛出超时。sidecar 自己报告的判定绝不被改写。 |
+| 手动压缩配置期间或 sidecar 执行期间收到提示 | 提示等待配置准入，然后以 `AGENT_BUSY` 拒绝，不开启轮次。压缩期间 Stop 仍可到达 sidecar。重复压缩不会清除首次调用持有的准入标记；首次压缩结束后提示恢复准入。 |
 | 有历史的会话读到空记录窗口 | 选择流程再读一次，随后保留用户已有的快照，否则显示 `chat.sessionTranscriptEmpty`；这类空页绝不入缓存，因此悬停预取不会反复提供它。 |
 
 **自动化：** `node --test apps/desktop/test/slash-command-source.test.mjs`、
+`node --test apps/desktop/test/agent-compact-session-operation.test.mjs`、
 `node --test apps/desktop/test/session-transcript-empty-read.test.mjs`、
 `node --test apps/desktop/test/plugin-timeout-budgets.test.mjs`、
 `pnpm --filter @pi-desktop/shared test`、`pnpm --filter @pi-desktop/host-runtime test`。

@@ -48,7 +48,72 @@ function fakeHost(calls: Array<{ method: string; params: unknown }>, projectPath
   };
 }
 
+const withSessionOperation = async <T>(_sessionId: string, operation: () => Promise<T>): Promise<T> => operation();
+const refreshTimedOutCompaction = async (_sessionId: string): Promise<void> => undefined;
+
 describe("pi-host operations over host-core", () => {
+  it("refuses remote deletion while runtime or host-core owns a turn", async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const baseHost = fakeHost(calls, "/test");
+    let runtimeBusy = true;
+    let durableBusy = true;
+    let disposed = 0;
+    const host = {
+      async call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+        if (method === "session.delete" && durableBusy) {
+          throw Object.assign(new Error("session has a running turn"), {
+            data: { errorCode: "CONFLICT" },
+          });
+        }
+        return baseHost.call<T>(method, params);
+      },
+    };
+    const operations = createHostOperations({
+      getHost: () => host,
+      runtime: { compact: async () => ({ accepted: true }), isBusy: () => runtimeBusy, refreshTimedOutCompaction, withSessionOperation },
+      disposeSession: async () => { disposed += 1; },
+    });
+
+    await expect(operations.sessions.delete("s1")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(calls).toEqual([]);
+    runtimeBusy = false;
+    await expect(operations.sessions.delete("s1")).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(disposed).toBe(0);
+    durableBusy = false;
+    await operations.sessions.delete("s1");
+    expect(calls.filter(({ method }) => method === "session.delete")).toHaveLength(1);
+    expect(disposed).toBe(1);
+  });
+
+  it("checks remote deletion after the compaction admission lock", async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    let releaseAdmission: (() => void) | undefined;
+    const admission = new Promise<void>((resolve) => { releaseAdmission = resolve; });
+    let busy = false;
+    let entered = false;
+    const operations = createHostOperations({
+      getHost: () => fakeHost(calls, "/test"),
+      runtime: {
+        compact: async () => ({ accepted: true }),
+        isBusy: () => busy,
+        refreshTimedOutCompaction,
+        withSessionOperation: async (_id, operation) => {
+          entered = true;
+          await admission;
+          return operation();
+        },
+      },
+    });
+    const deleting = operations.sessions.delete("s1");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(entered).toBe(true);
+    expect(calls).toEqual([]);
+    busy = true;
+    releaseAdmission?.();
+    await expect(deleting).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(calls).toEqual([]);
+  });
+
   it("maps sessions, creates under a project id, and refuses configuration while busy", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-host-ops-")));
     dirs.push(root);
@@ -56,7 +121,7 @@ describe("pi-host operations over host-core", () => {
     let busy = false;
     const operations = createHostOperations({
       getHost: () => fakeHost(calls, root),
-      runtime: { compact: async () => ({ accepted: true }), isBusy: () => busy },
+      runtime: { compact: async () => ({ accepted: true }), isBusy: () => busy, refreshTimedOutCompaction, withSessionOperation },
       browseRoot: root,
     });
     const listed = await operations.sessions.list();
@@ -77,7 +142,7 @@ describe("pi-host operations over host-core", () => {
     const { mkdir } = await import("node:fs/promises");
     await mkdir(join(root, "work", "app"), { recursive: true });
     await mkdir(join(root, ".hidden"), { recursive: true });
-    const operations = createHostOperations({ getHost: () => fakeHost([], root), runtime: { compact: async () => ({ accepted: true }), isBusy: () => false }, browseRoot: root });
+    const operations = createHostOperations({ getHost: () => fakeHost([], root), runtime: { compact: async () => ({ accepted: true }), isBusy: () => false, refreshTimedOutCompaction, withSessionOperation }, browseRoot: root });
     const registered = await operations.projects.register(join(root, "work", "app"));
     expect(registered).toMatchObject({ id: "8", label: "app" });
     await expect(operations.projects.register(join(root, "missing"))).rejects.toMatchObject({ code: "REMOTE_PATH_NOT_FOUND" });
@@ -101,7 +166,7 @@ describe("pi-host operations over host-core", () => {
     dirs.push(root);
     const { writeFile } = await import("node:fs/promises");
     await writeFile(join(root, "README.md"), "hello", "utf8");
-    const operations = createHostOperations({ getHost: () => fakeHost([], root), runtime: { compact: async () => ({ accepted: true }), isBusy: () => false } });
+    const operations = createHostOperations({ getHost: () => fakeHost([], root), runtime: { compact: async () => ({ accepted: true }), isBusy: () => false, refreshTimedOutCompaction, withSessionOperation } });
     expect((await operations.workspace.list("s1", "")).entries.map((entry) => entry.name)).toEqual(["README.md"]);
     expect(await operations.workspace.read("s1", "README.md")).toMatchObject({ kind: "text", content: "hello" });
     await expect(operations.workspace.read("s1", "../../etc/passwd")).rejects.toMatchObject({ code: "REMOTE_PATH_FORBIDDEN" });

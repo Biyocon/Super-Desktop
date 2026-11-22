@@ -60,6 +60,7 @@ test("unsupported native agent IPC never reaches host or queue", async () => {
   const backend = new Proxy({}, { get: () => forbidden });
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => backend, getSidecar: () => backend, getAgentHostBridge: () => backend,
   });
   for (const operation of ["agentCompact", "agentQueuePush", "agentQueueList"]) {
@@ -127,6 +128,7 @@ test("queue remove/prioritize preserve the Desktop opaque host turnId contract",
   const calls = [];
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => null, getSidecar: () => null,
     getAgentHostBridge: () => ({ queue: {
       remove: async (turnId) => calls.push(["remove", turnId]),
@@ -145,6 +147,7 @@ test("native prompt only dispatches sidecar and cannot create a host queue entry
   const calls = [];
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => backend, getAgentHostBridge: () => backend, setNotificationViewingSessionId() {},
     getSidecar: () => ({ call: async (...args) => { calls.push(args); return { accepted: true, turnId: "native-turn" }; } }),
   });
@@ -225,6 +228,7 @@ function forkHarness({ host, sidecar, activeTurns = new Map() }) {
   });
   registerSessionIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host(hostCalls),
     getSidecar: () => sidecar(sidecarCalls),
     dataDir: "/tmp/pi-desktop-test",

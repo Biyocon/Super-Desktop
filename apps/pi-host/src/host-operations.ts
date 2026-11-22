@@ -38,7 +38,7 @@ function projectSummary(row: ProjectRow): RacpProjectSummary {
 
 export type HostOperationsDeps = {
   getHost: () => HostRpc | null;
-  runtime: Pick<RuntimeService, "compact" | "isBusy">;
+  runtime: Pick<RuntimeService, "compact" | "isBusy" | "refreshTimedOutCompaction" | "withSessionOperation">;
   /** `pi-host` boots the sidecar's session cleanup on delete; the runtime link is optional at boot. */
   disposeSession?: (sessionId: string) => Promise<void>;
   revokeDevice?: (deviceId: string) => Promise<boolean>;
@@ -114,7 +114,8 @@ export function createSessionCatalog(deps: HostOperationsDeps): RacpSessionCatal
     },
     async configure(sessionId, input) {
       const host = requireHost(getHost);
-      if (deps.runtime.isBusy(sessionId)) throw new RacpError("CONFLICT", "the session has an active turn");
+      await deps.runtime.refreshTimedOutCompaction(sessionId);
+      if (deps.runtime.isBusy(sessionId)) throw new RacpError("CONFLICT", "the session is busy");
       const current = await get(host, sessionId);
       await host
         .call("session.configure", {
@@ -144,9 +145,12 @@ export function createSessionCatalog(deps: HostOperationsDeps): RacpSessionCatal
       await requireHost(getHost).call("session.rename", { id: sessionId, title }).catch(hostError);
     },
     async delete(sessionId) {
-      if (deps.runtime.isBusy(sessionId)) throw new RacpError("CONFLICT", "the session has an active turn");
-      await requireHost(getHost).call("session.delete", { id: sessionId }).catch(hostError);
-      await deps.disposeSession?.(sessionId).catch(() => undefined);
+      await deps.runtime.withSessionOperation(sessionId, async () => {
+        await deps.runtime.refreshTimedOutCompaction(sessionId);
+        if (deps.runtime.isBusy(sessionId)) throw new RacpError("CONFLICT", "the session is busy");
+        await requireHost(getHost).call("session.delete", { id: sessionId }).catch(hostError);
+        await deps.disposeSession?.(sessionId).catch(() => undefined);
+      });
     },
     async compact(sessionId) {
       try {

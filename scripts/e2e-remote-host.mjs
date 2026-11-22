@@ -11,9 +11,9 @@
  * host-core binary (target/debug or PI_DESKTOP_HOST_BIN).
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { RacpClient, wsClientTransport } from "../packages/racp/dist/index.js";
@@ -30,7 +30,12 @@ for (const [label, path] of [["pi-host cli", cli], ["sidecar bundle", sidecar]])
   }
 }
 const hostBin = resolveHostBinary();
-const dataDir = mkdtempSync(join(tmpdir(), "pi-host-e2e-"));
+const tempRoot = realpathSync(tmpdir());
+const dataDir = realpathSync(mkdtempSync(join(tempRoot, "pi-host-e2e-")));
+const withinTemp = relative(tempRoot, dataDir);
+if (!withinTemp || withinTemp.startsWith("..") || isAbsolute(withinTemp)) {
+  throw new Error("remote-host E2E data directory escaped the temporary root");
+}
 const project = join(dataDir, "project");
 mkdirSync(project, { recursive: true });
 writeFileSync(join(project, "README.md"), "# remote project\n");

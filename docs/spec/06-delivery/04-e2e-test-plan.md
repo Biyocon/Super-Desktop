@@ -9414,7 +9414,19 @@ This test plan spec is accepted when:
   pins both menus reaching the dialog with the project's live running session
   ids, the dialog's running-session line and stop-and-delete label, the abort
   loop running before `deleteProject`, the `CONFLICT` fallback, and the new
-  copy in every shipped catalog; the end-to-end journey remains Draft
+  copy in every shipped catalog. `apps/desktop/test/manual-compaction-project-remove.test.mjs`
+  covers the process-wide compaction guard around the project cascade, including
+  a lost compaction reply; the end-to-end journey remains Draft
+
+### E2E-SESSION-delete-running-turn
+
+- **Preconditions**: One streaming session, one idle session, and both rows in the sidebar.
+- **Steps**: Confirm deletion of the streaming session, then select both rows and request batch deletion. Repeat while a prompt is registering its turn between the sidebar check and main-process deletion.
+- **Expected**: The running session and its transcript remain. Its row and active selection remain available, and a localized warning appears. The idle session may be deleted; fallback navigation occurs only if the active session was actually deleted. A queued prompt and delete cannot pass each other under the session operation lock.
+- **Additional case**: A delete queued during manual compaction setup waits for the session operation, then returns `AGENT_BUSY` after the compaction mark appears. After a transport timeout, deletion and prompts remain blocked until a sidecar status read reports idle. The host cascade does not run while the sidecar may still write the session.
+- **Specs linked**: `03-runtime/01-ipc-protocol.md` §Sessions, `04-ux/08-component-spec.md` §3.9.
+- **Acceptance criterion**: F (persistence), Quality.
+- **Status**: Partially automated — `apps/desktop/test/session-delete-running-guard.test.mjs` runs the production IPC handler against concurrent turn and delete operations; `rpc::tests::session_delete_refuses_running_turn_and_preserves_transcript` exercises the host RPC and durable transcript; `packages/host-runtime/src/runtime-service.test.ts` and `apps/pi-host/src/host-operations.test.ts` check remote compaction admission, busy status, and deletion; `apps/pi-host/src/remote-session-delete-ws.test.ts` checks refusal and later success across a real loopback RACP-WS connection with in-memory host and sidecar; `apps/desktop/test/remote-backend.test.mjs` checks the remote Desktop error mapping; `pnpm test:e2e:session-delete-running` exercises the production store and Sidebar component in isolated Electron, including row refusal, a raced host refusal, mixed batch deletion, and the localized warning. `pnpm test:e2e:remote-host` covers idle deletion with real pi-host, sidecar, and host-core processes. Running-turn refusal with these processes and the packaged app remain Draft.
 
 ### E2E-SESSION-two-click-delete-arms-first
 
@@ -15405,9 +15417,11 @@ renderer's durable transcript reads. No real model or provider is contacted.
 | `/compact` typed while `composer/commands` fails | The submission is refused with `chat.slashCommandSourceUnavailable`, the draft survives, and no prompt reaches the session. The failed read is not cached, so the next submit retries it. |
 | A warm command source | A builtin still dispatches locally, while a template and an unknown alias still travel as prompt text. |
 | A manual compaction that outlives its transport deadline | The host re-reads the durable compaction record and reports success when a new checkpoint landed, logs the mismatch, and rethrows the timeout when none did. A verdict the sidecar reported itself is never reconciled. |
+| A prompt arrives during manual compaction setup or while the sidecar runs | It waits for setup admission, then returns `AGENT_BUSY` without beginning a turn. Stop reaches the sidecar while compaction runs. A duplicate compaction is refused without clearing the first call's admission mark; prompts are admitted again after the owner settles. |
 | A transcript window that reads empty for a session with history | The selection re-reads once, keeps the snapshot the user already has, and otherwise reports `chat.sessionTranscriptEmpty`; the empty page is never cached, so hover prefetch cannot re-serve it. |
 
 **Automation:** `node --test apps/desktop/test/slash-command-source.test.mjs`,
+`node --test apps/desktop/test/agent-compact-session-operation.test.mjs`,
 `node --test apps/desktop/test/session-transcript-empty-read.test.mjs`,
 `node --test apps/desktop/test/plugin-timeout-budgets.test.mjs`,
 `pnpm --filter @pi-desktop/shared test`, and

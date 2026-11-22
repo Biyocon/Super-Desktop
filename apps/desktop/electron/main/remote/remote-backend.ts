@@ -279,7 +279,16 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
         return { ok: true };
       }
       case IPC.invoke.sessionDelete: {
-        await client.request("session/delete", { sessionId: hostIdFor(args) });
+        try {
+          await client.request("session/delete", { sessionId: hostIdFor(args) });
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === ErrorCodes.CONFLICT) {
+            throw Object.assign(new Error("Cannot delete a running session", { cause: error }), {
+              errorCode: ErrorCodes.AGENT_BUSY,
+            });
+          }
+          throw error;
+        }
         return { ok: true };
       }
       case IPC.invoke.toolResolvePermission: {

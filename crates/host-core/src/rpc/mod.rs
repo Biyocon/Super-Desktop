@@ -2440,6 +2440,11 @@ async fn handle_request(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
+            if sessions::session_has_running_turn(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+            {
+                return Err(rpc_err(1008, "session has a running turn", "CONFLICT"));
+            }
             let ok = sessions::delete_session(&st.db, id)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             if ok {
@@ -5637,6 +5642,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_delete_refuses_running_turn_and_preserves_transcript() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut app_state = AppState::open(data_dir.path()).unwrap();
+        app_state.handshook = true;
+        let session_id = sessions::create_session_with_options(
+            &app_state.db,
+            sessions::SessionCreateOptions::default(),
+        )
+        .unwrap()
+        .id;
+        let state = Arc::new(Mutex::new(app_state));
+        append_test_message(state.clone(), &session_id, "keep-me").await;
+        let transcript = crate::transcripts::transcript_path(data_dir.path(), &session_id).unwrap();
+        assert!(transcript.exists());
+
+        let started = handle_request(
+            state.clone(),
+            "session.beginTurn",
+            json!({ "sessionId": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let turn_id = started["turnId"].as_str().unwrap().to_string();
+
+        let error = handle_request(
+            state.clone(),
+            "session.delete",
+            json!({ "id": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .expect_err("a running turn prevents direct host deletion");
+        assert_eq!(error.code, 1008);
+        assert_eq!(error.data.unwrap()["errorCode"], "CONFLICT");
+        assert!(transcript.exists());
+        {
+            let st = state.lock().await;
+            assert!(sessions::get_session(&st.db, &session_id)
+                .unwrap()
+                .is_some());
+            assert!(sessions::session_has_running_turn(&st.db, &session_id).unwrap());
+        }
+
+        handle_request(
+            state.clone(),
+            "session.endTurn",
+            json!({ "turnId": turn_id, "status": "completed" }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let result = handle_request(
+            state,
+            "session.delete",
+            json!({ "id": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["ok"], true);
+        assert!(!transcript.exists());
+    }
+
+    #[tokio::test]
     async fn session_create_rpc_inherits_optional_permission_mode() {
         let data_dir = tempfile::tempdir().unwrap();
         let mut app_state = AppState::open(data_dir.path()).unwrap();
@@ -5805,6 +5875,37 @@ mod tests {
         )
         .await
         .unwrap();
+        let turn_id = {
+            let st = state.lock().await;
+            sessions::begin_turn(&st.db, &session_id, None, None).unwrap()
+        };
+        let transcript = crate::transcripts::transcript_path(data_dir.path(), &session_id).unwrap();
+        for mode in ["trash", "purge"] {
+            let error = handle_request(
+                state.clone(),
+                "plugin.session.delete",
+                json!({ "pluginId": "plugin.one", "sessionId": session_id, "mode": mode }),
+                tx.clone(),
+            )
+            .await
+            .expect_err("a running turn prevents plugin deletion");
+            assert_eq!(error.code, 1008);
+            assert_eq!(error.data.unwrap()["errorCode"], "CONFLICT");
+            assert!(transcript.exists());
+        }
+        let other_plugin = handle_request(
+            state.clone(),
+            "plugin.session.delete",
+            json!({ "pluginId": "plugin.two", "sessionId": session_id, "mode": "purge" }),
+            tx.clone(),
+        )
+        .await
+        .expect_err("a different plugin must not learn that a running session exists");
+        assert_eq!(other_plugin.code, 1007);
+        {
+            let st = state.lock().await;
+            sessions::end_turn(&st.db, &turn_id, "completed", None, None, false).unwrap();
+        }
         handle_request(
             state.clone(),
             "plugin.session.delete",

@@ -12,6 +12,7 @@ import type { Logger } from "../logger";
 import type { PersistenceOutbox } from "../persistence-outbox";
 import type { ComposerCommandService } from "./composer-ipc";
 import type { IpcRegistrar } from "./types";
+import type { ManualCompactionGuard } from "./manual-compaction-guard";
 import { withPromptEnhancementTimeout } from "../prompt-enhancement-timeout";
 
 export type AgentIpcDependencies = {
@@ -26,6 +27,8 @@ export type AgentIpcDependencies = {
   persistenceOutbox: PersistenceOutbox;
   dataDir: string;
   activeTurns: Map<string, string>;
+  /** Shared with session deletion while manual compaction owns the runtime. */
+  manualCompaction: ManualCompactionGuard;
   /** Whether the named turn can still start or steer host work. */
   isTurnDispatchable: (sessionId: string, turnId: string | null | undefined) => boolean;
   activeTurnUsages: Map<string, MessageUsage>;
@@ -69,6 +72,7 @@ export function registerAgentIpc({
   persistenceOutbox,
   dataDir,
   activeTurns,
+  manualCompaction,
   isTurnDispatchable,
   activeTurnUsages,
   approvedExecutionIdsBySession,
@@ -311,6 +315,12 @@ export function registerAgentIpc({
     if (!host) throw new Error("host unavailable");
     const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
     try {
+    await manualCompaction.refresh(req.sessionId);
+    if (manualCompaction.active.has(req.sessionId)) {
+      throw Object.assign(new Error("Session is compacting"), {
+        errorCode: ErrorCodes.AGENT_BUSY,
+      });
+    }
     const sessionMessage = await resolveSessionMessageInput(host, req);
     // Install the renderer's prompt-time snapshot before any asynchronous
     // setup. This closes the gap where a fast completion could beat the
@@ -633,51 +643,72 @@ export function registerAgentIpc({
   handle(IPC.invoke.agentCompact, async (req: { sessionId: string }) => {
     rejectNativeAgentOperation(req.sessionId);
     if (!host || !sidecar) throw new Error("backend unavailable");
-    if (activeTurns.has(req.sessionId)) {
-      throw Object.assign(new Error("Session already has an active turn"), {
-        errorCode: ErrorCodes.AGENT_BUSY,
+    const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
+    let detail: { session?: any };
+    let launch: any;
+    let ownsCompaction = false;
+    try {
+      if (activeTurns.has(req.sessionId)) {
+        throw Object.assign(new Error("Session already has an active turn"), {
+          errorCode: ErrorCodes.AGENT_BUSY,
+        });
+      }
+      await manualCompaction.refresh(req.sessionId);
+      if (manualCompaction.active.has(req.sessionId)) {
+        throw Object.assign(new Error("Session is already compacting"), {
+          errorCode: ErrorCodes.AGENT_BUSY,
+        });
+      }
+      const settings = await host.call<any>("settings.get");
+      detail = await host.call<{ session?: any }>("session.get", {
+        id: req.sessionId,
       });
+      if (!detail.session) {
+        throw Object.assign(new Error("Session not found"), {
+          errorCode: ErrorCodes.NOT_FOUND,
+        });
+      }
+      launch = await resolveAgentRuntimeLaunch(
+        req.sessionId,
+        detail.session,
+        settings,
+      );
+      sidecar.setProjectInstructionRoot(req.sessionId, launch.projectPath);
+      manualCompaction.begin(req.sessionId);
+      ownsCompaction = true;
+    } finally {
+      releaseSessionOperation();
     }
-    const settings = await host.call<any>("settings.get");
-    const detail = await host.call<{ session?: any }>("session.get", {
-      id: req.sessionId,
-    });
-    if (!detail.session) {
-      throw Object.assign(new Error("Session not found"), {
-        errorCode: ErrorCodes.NOT_FOUND,
-      });
-    }
-    const launch = await resolveAgentRuntimeLaunch(
-      req.sessionId,
-      detail.session,
-      settings,
-    );
-    sidecar.setProjectInstructionRoot(req.sessionId, launch.projectPath);
     // A lost reply is not the sidecar's verdict: the sidecar keeps summarizing
     // and persists the checkpoint through host-core, so the durable record
     // decides whether this manual compaction succeeded (issue #795).
-    const startedWith = compactionRecordId(detail.session);
-    let result: unknown;
     try {
-      result = await sidecar.call("agent.compact", launch.sidecarParams);
-    } catch (error) {
-      if (!isRpcTimeoutError(error)) throw error;
-      const settled = await host.call<{ session?: unknown }>("session.get", {
-        id: req.sessionId,
-      });
-      const landed = compactionRecordId(settled.session);
-      if (landed === startedWith) throw error;
-      logger.app("session", "warn", "manual compaction outlived its transport deadline; the checkpoint landed", {
+      const startedWith = compactionRecordId(detail.session);
+      let result: unknown;
+      try {
+        result = await sidecar.call("agent.compact", launch.sidecarParams);
+      } catch (error) {
+        if (!isRpcTimeoutError(error)) throw error;
+        manualCompaction.markTimedOut(req.sessionId);
+        const settled = await host.call<{ session?: unknown }>("session.get", {
+          id: req.sessionId,
+        });
+        const landed = compactionRecordId(settled.session);
+        if (landed === startedWith) throw error;
+        logger.app("session", "warn", "manual compaction outlived its transport deadline; the checkpoint landed", {
+          sessionId: req.sessionId,
+          data: { compactionId: landed },
+        });
+        return { accepted: true };
+      }
+      logger.app("session", "info", "context compacted manually", {
         sessionId: req.sessionId,
-        data: { compactionId: landed },
+        data: { providerId: launch.providerId, modelId: launch.modelId },
       });
-      return { accepted: true };
+      return result;
+    } finally {
+      if (ownsCompaction) manualCompaction.finish(req.sessionId);
     }
-    logger.app("session", "info", "context compacted manually", {
-      sessionId: req.sessionId,
-      data: { providerId: launch.providerId, modelId: launch.modelId },
-    });
-    return result;
   });
 
   handle(IPC.invoke.agentAbort, async (req: { sessionId: string; turnId?: string }) => {

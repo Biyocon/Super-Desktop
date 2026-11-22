@@ -109,6 +109,8 @@ function errorCodeOf(error: unknown): string | undefined {
  */
 export class RuntimeService implements RuntimePort {
   private readonly activeTurns = new Map<string, string>();
+  private readonly compactingSessions = new Set<string>();
+  private readonly timedOutCompactions = new Set<string>();
   private readonly turnFinalizations = new Map<string, Promise<void>>();
   private readonly pendingAbortReasons = new Map<string, TurnEndReason>();
   private readonly sessionOperations = new Map<string, Promise<void>>();
@@ -293,6 +295,7 @@ export class RuntimeService implements RuntimePort {
   }
 
   private async startTurn(sessionId: string, request: TurnStartRequest): Promise<{ turnId: string }> {
+    await this.refreshTimedOutCompaction(sessionId);
     const host = this.requireHost();
     const sidecar = this.requireSidecar();
     const sessionMessage = await resolveSessionMessageInput(host, {
@@ -308,6 +311,9 @@ export class RuntimeService implements RuntimePort {
     if (!session) throw typedError("Session not found", ErrorCodes.NOT_FOUND);
     if (this.activeTurns.has(sessionId)) {
       throw typedError("Session already has an active turn", ErrorCodes.AGENT_BUSY);
+    }
+    if (this.compactingSessions.has(sessionId)) {
+      throw typedError("Session is compacting", ErrorCodes.AGENT_BUSY);
     }
     const launch = await this.options.launch.resolve(sessionId, session, settings ?? {});
     sidecar.setProjectInstructionRoot(sessionId, launch.projectPath);
@@ -449,34 +455,59 @@ export class RuntimeService implements RuntimePort {
 
   /** Manual context checkpoint on an idle session. */
   async compact(sessionId: string): Promise<{ accepted: boolean }> {
-    if (this.activeTurns.has(sessionId)) throw typedError("Session already has an active turn", ErrorCodes.AGENT_BUSY);
-    const host = this.requireHost();
-    const sidecar = this.requireSidecar();
-    const settings = await host.call<Record<string, unknown>>("settings.get");
-    const detail = await host.call<{ session?: Record<string, unknown> | null }>("session.get", { id: sessionId });
-    if (!detail.session) throw typedError("Session not found", ErrorCodes.NOT_FOUND);
-    const launch = await this.options.launch.resolve(sessionId, detail.session, settings ?? {});
-    sidecar.setProjectInstructionRoot(sessionId, launch.projectPath);
+    const { host, sidecar, detail, launch } = await this.withSessionOperation(sessionId, async () => {
+      await this.refreshTimedOutCompaction(sessionId);
+      if (this.activeTurns.has(sessionId)) throw typedError("Session already has an active turn", ErrorCodes.AGENT_BUSY);
+      if (this.compactingSessions.has(sessionId)) throw typedError("Session is already compacting", ErrorCodes.AGENT_BUSY);
+      const host = this.requireHost();
+      const sidecar = this.requireSidecar();
+      const settings = await host.call<Record<string, unknown>>("settings.get");
+      const detail = await host.call<{ session?: Record<string, unknown> | null }>("session.get", { id: sessionId });
+      if (!detail.session) throw typedError("Session not found", ErrorCodes.NOT_FOUND);
+      const launch = await this.options.launch.resolve(sessionId, detail.session, settings ?? {});
+      sidecar.setProjectInstructionRoot(sessionId, launch.projectPath);
+      this.compactingSessions.add(sessionId);
+      return { host, sidecar, detail, launch };
+    });
     // A lost reply says nothing about the sidecar's own verdict: it keeps
     // summarizing and persists the checkpoint through host-core, so the durable
     // record decides whether this manual compaction succeeded (issue #795).
-    const startedWith = compactionRecordId(detail.session);
     try {
-      const result = await sidecar.call<{ accepted?: boolean }>("agent.compact", launch.sidecarParams);
-      return { accepted: result?.accepted !== false };
-    } catch (error) {
-      if (!isRpcTimeoutError(error)) throw error;
-      const settled = await host.call<{ session?: Record<string, unknown> | null }>("session.get", {
-        id: sessionId,
-      });
-      const landed = compactionRecordId(settled.session);
-      if (landed === startedWith) throw error;
-      this.options.log("warn", "manual compaction outlived its transport deadline; the checkpoint landed", {
-        sessionId,
-        compactionId: landed,
-      });
-      return { accepted: true };
+      const startedWith = compactionRecordId(detail.session);
+      try {
+        const result = await sidecar.call<{ accepted?: boolean }>("agent.compact", launch.sidecarParams);
+        return { accepted: result?.accepted !== false };
+      } catch (error) {
+        if (!isRpcTimeoutError(error)) throw error;
+        this.timedOutCompactions.add(sessionId);
+        const settled = await host.call<{ session?: Record<string, unknown> | null }>("session.get", {
+          id: sessionId,
+        });
+        const landed = compactionRecordId(settled.session);
+        if (landed === startedWith) throw error;
+        this.options.log("warn", "manual compaction outlived its transport deadline; the checkpoint landed", {
+          sessionId,
+          compactionId: landed,
+        });
+        return { accepted: true };
+      }
+    } finally {
+      if (!this.timedOutCompactions.has(sessionId)) this.compactingSessions.delete(sessionId);
     }
+  }
+
+  /** A lost compaction reply cannot clear admission until the sidecar reports idle. */
+  async refreshTimedOutCompaction(sessionId: string): Promise<void> {
+    if (!this.timedOutCompactions.has(sessionId)) return;
+    try {
+      const result = await this.requireSidecar().call<{ status?: { isRunning?: boolean } }>("agent.getStatus", { sessionId });
+      if (result?.status?.isRunning !== false) return;
+    } catch {
+      // A missing status reply cannot prove that the sidecar stopped writing.
+      return;
+    }
+    this.timedOutCompactions.delete(sessionId);
+    this.compactingSessions.delete(sessionId);
   }
 
   async getStatus(sessionId: string): Promise<AgentStatus> {
@@ -488,6 +519,7 @@ export class RuntimeService implements RuntimePort {
     const id = sessionId.trim();
     if (!id) return false;
     if (this.activeTurns.has(id)) return true;
+    if (this.compactingSessions.has(id)) return true;
     const prefix = `${id}:`;
     for (const key of this.turnFinalizations.keys()) {
       if (key.startsWith(prefix)) return true;

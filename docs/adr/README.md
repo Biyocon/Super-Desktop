@@ -23,6 +23,7 @@ Statuses repeat the owning English record. Previous index annotations from the 2
 | ID | Title | Status |
 |---|---|---|
 | harness-conductor-adapter | [Harness Conductor adapter](harness-conductor-adapter.md) | Accepted |
+| session-delete-running-turn | [Refuse session deletion during a running turn](session-delete-running-turn.md) | Implemented candidate |
 | trusted-extension-operation-ownership | [Trusted extension operation ownership](trusted-extension-operation-ownership.md) | Implemented candidate |
 | scheduled-desktop-automations | [Desktop automation scheduling](scheduled-desktop-automations.md) | Accepted for implementation |
 | subagent-model-fallback | [Ordered subagent model fallback](subagent-model-fallback.md) | Accepted for implementation |

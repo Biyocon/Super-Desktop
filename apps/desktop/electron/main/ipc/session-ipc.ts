@@ -28,6 +28,7 @@ import type { PluginRuntime } from "../plugin-runtime";
 import { readSessionCollaboration } from "../services/session-collaboration";
 import { searchSessionsAcrossSources } from "../services/session-search";
 import type { IpcRegistrar } from "./types";
+import type { ManualCompactionGuard } from "./manual-compaction-guard";
 
 type RuntimeSession = {
   id?: string;
@@ -91,6 +92,8 @@ export type SessionIpcDependencies = {
   getSidecar: () => AgentSidecar | null;
   dataDir: string;
   activeTurns: ReadonlyMap<string, string>;
+  /** Manual compactions that may still write this session's transcript. */
+  manualCompaction: ManualCompactionGuard;
   sessionProjects: Map<string, string | null>;
   persistenceOutbox: PersistenceOutbox;
   logger: Pick<Logger, "app">;
@@ -107,6 +110,7 @@ export function registerSessionIpc({
   getSidecar,
   dataDir,
   activeTurns,
+  manualCompaction,
   sessionProjects,
   persistenceOutbox,
   logger,
@@ -324,20 +328,43 @@ export function registerSessionIpc({
       });
     }
     if (!host) throw new Error("host unavailable");
-    const res = await host.call("session.delete", { id });
-    await persistenceOutbox.dropSession(id);
-    // Drop the session's pi-agent so a later session with the same id (or a
-    // stale runtime) can't answer with this session's context.
-    if (sidecar) {
-      sidecar.clearProjectInstructionRoot(id);
-      sidecar.clearVendorAuthBindings(id);
-      await sidecar
-        .call("agent.disposeSession", { sessionId: id })
-        .catch(() => undefined);
+    const releaseSessionOperation = await acquireSessionOperation(id);
+    try {
+      await manualCompaction.refresh(id);
+      if (activeTurns.has(id) || manualCompaction.active.has(id)) {
+        throw Object.assign(new Error("Cannot delete a running session"), {
+          errorCode: ErrorCodes.AGENT_BUSY,
+        });
+      }
+      let res: unknown;
+      try {
+        res = await host.call("session.delete", { id });
+      } catch (error: unknown) {
+        const data = typeof error === "object" && error !== null ? Reflect.get(error, "data") : null;
+        const errorCode = typeof data === "object" && data !== null ? Reflect.get(data, "errorCode") : null;
+        if (errorCode === ErrorCodes.CONFLICT) {
+          throw Object.assign(new Error("Cannot delete a running session"), {
+            errorCode: ErrorCodes.AGENT_BUSY,
+          });
+        }
+        throw error;
+      }
+      await persistenceOutbox.dropSession(id);
+      // Drop the session's pi-agent so a later session with the same id (or a
+      // stale runtime) can't answer with this session's context.
+      if (sidecar) {
+        sidecar.clearProjectInstructionRoot(id);
+        sidecar.clearVendorAuthBindings(id);
+        await sidecar
+          .call("agent.disposeSession", { sessionId: id })
+          .catch(() => undefined);
+      }
+      sessionProjects.delete(id);
+      logger.app("session", "info", "session deleted", { sessionId: id });
+      return res;
+    } finally {
+      releaseSessionOperation();
     }
-    sessionProjects.delete(id);
-    logger.app("session", "info", "session deleted", { sessionId: id });
-    return res;
   });
   handle(IPC.invoke.sessionRename, async (id: string, title: string) => {
     if (id.startsWith("native-pi:")) {

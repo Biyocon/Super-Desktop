@@ -1264,6 +1264,10 @@ export function Sidebar({
 
   const deleteSession = async (session: SessionSummary) => {
     closeMenus();
+    if (runningSessions[session.id]) {
+      showToast(t("nav.deleteRunningSessionBlocked"), { variant: "warning" });
+      return;
+    }
     const wasActive = activeSessionId === session.id;
     const sameScope = session.projectPath
       ? projectEntries.find(
@@ -1284,7 +1288,8 @@ export function Sidebar({
           )
       : undefined;
     try {
-      await deleteSessionAction(session.id);
+      const deleted = await deleteSessionAction(session.id);
+      if (!deleted) return;
       if (wasActive) {
         if (next) await selectProjectSession(next);
         else await newSession({ projectPath: session.projectPath ?? null });
@@ -1316,17 +1321,22 @@ export function Sidebar({
     const toDelete = sessions.filter(
       (s) => ids.includes(s.id) && s.source !== "pi-native",
     );
+    const deletedIds = new Set<string>();
     for (const session of toDelete) {
+      if (runningSessions[session.id]) {
+        showToast(t("nav.deleteRunningSessionBlocked"), { variant: "warning" });
+        continue;
+      }
       try {
-        await deleteSessionAction(session.id);
+        if (await deleteSessionAction(session.id)) deletedIds.add(session.id);
       } catch (error) {
         reportError(error);
       }
     }
     // If we deleted the active session, create or select a fallback
-    if (ids.includes(activeSessionId ?? "")) {
+    if (deletedIds.has(activeSessionId ?? "")) {
       const remaining = sessions.find(
-        (s) => !ids.includes(s.id) && !sessionArchived(s, sessionMeta[s.id]),
+        (s) => !deletedIds.has(s.id) && !sessionArchived(s, sessionMeta[s.id]),
       );
       try {
         if (remaining) await selectSession(remaining.id);
@@ -1335,7 +1345,7 @@ export function Sidebar({
         reportError(error);
       }
     }
-    setSelectedIds(new Set());
+    setSelectedIds(new Set(ids.filter((id) => !deletedIds.has(id))));
   };
 
   /** Batch archive: archive all selected sessions. */

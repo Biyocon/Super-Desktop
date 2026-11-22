@@ -615,6 +615,13 @@ type AgentEvent =
 压实保留在活性剂运行内。没有预先计算的阶段
 区分（D203）。
 
+手动压缩在检查活动轮次、读取设置与会话、解析运行配置期间持有会话操作锁。
+首次压缩尚未结束时，第二次压缩会被拒绝。Main 在释放操作锁并调用 sidecar
+之前标记该会话正在压缩；在 sidecar 调用期间取得锁的提示返回 `AGENT_BUSY`。
+只有持有标记的压缩在 sidecar 调用结束后清除标记。若 RPC 超时，标记会保留到
+后续 sidecar 状态读取确认会话空闲；状态读取失败时仍保留标记。压缩进行期间，
+Stop 仍可到达 sidecar。
+
 只要安装了检查点，`compaction_end.mark` 就会出现。它是
 渲染器对该压缩的整体视图：`id`，`throughMessageId` 锚定
 转录本行位于 `generation` 之后（此会话有多少个检查点
@@ -856,7 +863,10 @@ ID、或会话无法解析出默认目标时，得到 `supportsReasoning: false`
 - `session/create`
 - `session/fork({ sessionId, title?, throughMessageId? }) -> { session: SessionDetail }`
 - `session/get`
-- `session/delete`
+- `session/delete` 先取得会话操作锁，再检查是否有正在运行的轮次或手动压缩。
+  忙碌的会话返回 `AGENT_BUSY`，不会删除转录本、附属数据或运行时状态；
+  成功删除时，该锁一直持有到宿主删除和 sidecar 清理完成。远程 RACP
+  `session/delete` 返回的 `CONFLICT` 同样会转换为渲染器的 `AGENT_BUSY`。
 - `session/rename`
 - `session/importScan`
 - `session/importRun(candidates) -> { imported, skipped, failed }`

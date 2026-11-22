@@ -56,6 +56,7 @@ function harness(read = async () => summary, sidecar = null) {
   const unexpected = () => assert.fail("summary reads must not load or mutate session state");
   registerSessionIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host,
     getSidecar: () => sidecar,
     sessionCapabilityContext: unexpected,

@@ -54,6 +54,7 @@ import type { ClipboardHistory } from "../clipboard-history";
 import type { TurnEndedPayload } from "../runtime/session-coordination";
 import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
+import type { ManualCompactionGuard } from "../ipc/manual-compaction-guard";
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
 
 export type PluginServicesDependencies = {
@@ -61,6 +62,7 @@ export type PluginServicesDependencies = {
   logger: Logger;
   getMainWindow: () => BrowserWindow | null;
   getHost: () => HostProcess | null;
+  manualCompaction: ManualCompactionGuard;
   sendToRenderer: (channel: string, payload: unknown) => void;
   safeOpenExternal: (rawUrl: unknown) => Promise<void>;
   stripWinLongPrefix: (path: string) => string;
@@ -83,6 +85,7 @@ export function createPluginServices({
   logger,
   getMainWindow,
   getHost,
+  manualCompaction,
   sendToRenderer,
   safeOpenExternal,
   stripWinLongPrefix,
@@ -130,7 +133,11 @@ export function createPluginServices({
     if (!getHost()) {
       throw Object.assign(new Error("host unavailable"), { code: "UNSUPPORTED" });
     }
-    const result = await getHost()!.call(method, { ...input, pluginId });
+    const host = getHost()!;
+    const callHost = () => host.call(method, { ...input, pluginId });
+    const result = method === "plugin.session.delete"
+      ? await manualCompaction.runDeletion(callHost)
+      : await callHost();
     const changed =
       (method === "plugin.session.import" &&
         (result as { imported?: unknown })?.imported === true) ||

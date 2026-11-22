@@ -740,6 +740,15 @@ operation settles on its matching `compaction_end`, and threshold/overflow
 compaction stays inside the active agent run. There is no pre-computed phase to
 distinguish (D203).
 
+Manual compaction holds the session operation while checking active turns and
+resolving settings, session, and runtime launch. A second compaction is refused
+while the first is pending. Before releasing the operation for the sidecar
+call, Main marks the session as compacting; a prompt that acquires the
+operation during that call returns `AGENT_BUSY`. The owning compaction clears
+the mark when its sidecar call settles. If the RPC times out, the mark remains
+until a later sidecar status read reports the session idle; failed status reads
+leave it in place. Stop can reach the sidecar while compaction is in flight.
+
 `compaction_end.mark` is present whenever a checkpoint was installed. It is the
 renderer's whole view of that compaction: `id`, the `throughMessageId` anchor the
 transcript row sits after, `generation` (how many checkpoints this session has
@@ -1034,7 +1043,11 @@ Minimal interface:
   forwards to `search.context`. This read-only text window is separate from
   `session/get` and must never enter the renderer's live transcript cache.
   Both channels are explicitly included in the preload IPC allowlist.
-- `session/delete`
+- `session/delete` acquires the session operation before checking for a running
+  turn or manual compaction. A busy session returns `AGENT_BUSY` without deleting its transcript,
+  side data, or runtime state; a successful delete holds the operation through
+  the host cascade and sidecar disposal. A remote RACP `CONFLICT` from
+  `session/delete` also becomes `AGENT_BUSY` for the renderer.
 - `session/rename({ id, title }) -> { ok: boolean }` trims the title and
   accepts 1–80 Unicode code points. Blank or overlong titles are rejected as
   `INVALID_PARAMS`; a successful rename changes only session metadata and does

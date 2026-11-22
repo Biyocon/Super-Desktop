@@ -44,6 +44,7 @@ import { withGitBranch } from "./workspace-git";
 import { applyDevelopmentUserData, desktopDataDir } from "./data-paths";
 import { createPlanUiProbe } from "./plan-ui-probe";
 import { registerIpcHandlers } from "./ipc/register";
+import { ManualCompactionGuard } from "./ipc/manual-compaction-guard";
 import { createVoiceService } from "./voice-service";
 import { MainProcessState } from "./bootstrap/main-state";
 import { registerApplicationActivation } from "./bootstrap/app-activation";
@@ -137,6 +138,7 @@ const {
 const getHost = () => mainState.host;
 const getMainWindow = () => mainState.mainWindow;
 const getSidecar = () => mainState.sidecar;
+const manualCompaction = new ManualCompactionGuard(getSidecar);
 
 let applicationLifecycle: ReturnType<typeof createApplicationLifecycle> | null = null;
 let launcherRuntime: ReturnType<typeof createLauncher> | null = null;
@@ -313,6 +315,7 @@ const pluginServices = createPluginServices({
   logger,
   getMainWindow,
   getHost,
+  manualCompaction,
   sendToRenderer,
   safeOpenExternal,
   stripWinLongPrefix,
@@ -815,6 +818,7 @@ function registerIpc() {
     getMainWindow,
     getHost,
     getSidecar,
+    manualCompaction,
     getAgentHostBridge: () => mainState.agentHostBridge,
     getBackendRouter: () => startupState.backendRouter,
     getNotificationViewingSessionId: () => mainState.notificationViewingSessionId,

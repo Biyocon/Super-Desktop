@@ -240,7 +240,8 @@ type ToolBudgetHealth = {
   `CONFLICT`, normalized by Electron to `AGENT_BUSY`. The source turn continues
   without sharing runtime state with the child.
 - `session.get`
-- `session.delete`
+- `session.delete` 在移除会话行、转录本或附属数据之前，拒绝仍有运行中轮次的会话并返回 `CONFLICT`。
+  检查与删除共用宿主 RPC 锁；空闲或未知会话仍返回原有的 `{ ok: boolean }` 结果。
 - `session.getScratchPath` — 会话的 scratch 目录（D114），按需创建
 - `session.rename`
 - `session.configure` — 以原子方式持久保存 `mode`、`providerId`、`modelId`，
@@ -325,7 +326,7 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
 - `plugin.session.list` / `plugin.session.get` / `plugin.session.listMessages` —
   只读取调用插件自己导入且仍处于活动状态的会话
 - `plugin.session.rename` — 重命名自己拥有的活动导入会话
-- `plugin.session.delete` — `trash` 隐藏并保留转录本；`purge` 删除并允许重新导入
+- `plugin.session.delete` — `trash` 隐藏并保留转录本；`purge` 删除并允许重新导入。两种模式都在验证插件所有权后对运行中的轮次返回 `CONFLICT`；其他插件仍收到 `NOT_FOUND`，无法据此获知会话存在。
 - `plugin.usage.listTurns` — 未删除会话的已完成 turn 事实页（标识符与 token
   计数，绝不含消息正文）。由 Electron main 用 `usage.read` 鉴权。增量方法，
   不升协议版本。

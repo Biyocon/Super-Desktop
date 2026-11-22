@@ -78,6 +78,7 @@ test("prompt IPC persists original session text, skips slash expansion and binds
   let released = false;
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host,
     getSidecar: () => ({
       setProjectInstructionRoot() {},
