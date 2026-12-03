@@ -3119,6 +3119,8 @@ Anatomy:
   (localized in zh-CN), and groups appear in order — prompt templates (name +
   `argument-hint` ghost text + description, project source before
   user-global), app commands (builtin slash aliases), plugin commands.
+  A UTF-8 byte order mark at the start of a template file is ignored when
+  reading its metadata and prompt body.
   The core aliases remain `/new`, `/compact`, `/agent-mode`, `/plan-mode`, and
   `/goal-mode`; matched characters highlight in accent.
 - A whitespace-delimited `/` later in the draft offers active Skills only.

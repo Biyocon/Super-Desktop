@@ -1660,6 +1660,7 @@ type McpOAuthLoginEvent = {
 
 User-owned subagents are global-only Markdown documents under
 `~/.agents/subagents/<id>.md`. There is no project-level subagent directory.
+Readers ignore a UTF-8 byte order mark at the start of these documents.
 Enablement is stored in `<data>/agent-capabilities/subagents.json` and is never
 written into the Markdown file.
 

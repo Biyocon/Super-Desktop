@@ -37,6 +37,18 @@ export type ComposerTemplateDirs = {
   user: string;
 };
 
+function withoutBom(text: string): string {
+  return text.replace(/^\uFEFF/, "");
+}
+
+/** Give pi's template parser UTF-8 text without the optional file marker. */
+class PromptTemplateEnv extends NodeExecutionEnv {
+  override async readTextFile(...args: Parameters<NodeExecutionEnv["readTextFile"]>) {
+    const result = await super.readTextFile(...args);
+    return result.ok ? { ...result, value: withoutBom(result.value) } : result;
+  }
+}
+
 function normalizeTemplateName(name: string): string {
   const normalized = name.replace(/\\/g, "/").replace(/\/+$/, "");
   const slashIndex = normalized.lastIndexOf("/");
@@ -62,7 +74,7 @@ export function composerTemplateDirs(
 async function readArgumentHint(filePath: string): Promise<string | undefined> {
   try {
     const raw = await readFile(filePath, "utf8");
-    const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const normalized = withoutBom(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (!normalized.startsWith("---")) return undefined;
     const end = normalized.indexOf("\n---", 3);
     if (end === -1) return undefined;
@@ -86,7 +98,7 @@ export async function loadComposerTemplates(
   overrideDirs?: ComposerTemplateDirs,
 ): Promise<{ templates: ComposerTemplate[]; diagnostics: string[] }> {
   const dirs = overrideDirs ?? composerTemplateDirs(workspaceRoot);
-  const env = new NodeExecutionEnv({ cwd: workspaceRoot || homedir() });
+  const env = new PromptTemplateEnv({ cwd: workspaceRoot || homedir() });
   const inputs: Array<{ path: string; source: ComposerTemplateSource }> = [
     ...(dirs.project ? [{ path: dirs.project, source: "project" as const }] : []),
     { path: dirs.user, source: "user" as const },

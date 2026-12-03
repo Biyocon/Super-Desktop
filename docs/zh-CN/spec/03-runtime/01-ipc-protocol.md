@@ -1302,6 +1302,7 @@ type McpOAuthLoginEvent = {
 ## 12c. 子代理 API (D202)
 
 用户拥有的子代理仅是全局 Markdown 文档：`~/.agents/subagents/<id>.md`。
+读取时忽略文档开头的 UTF-8 字节顺序标记。
 没有项目级子代理目录。启用状态写在
 `<data>/agent-capabilities/subagents.json`，绝不写入 Markdown 文件。
 

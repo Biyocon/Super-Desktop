@@ -112,6 +112,22 @@ describe("loadComposerTemplates", () => {
     );
   });
 
+  it("loads the description, argument hint, and body from a UTF-8 BOM template", async () => {
+    const bomDir = join(root, "bom-prompts");
+    await mkdir(bomDir, { recursive: true });
+    await writeFile(
+      join(bomDir, "summarize.md"),
+      '\uFEFF---\r\ndescription: Summarize a file\r\nargument-hint: "<file>"\r\n---\r\nSummarize $1.',
+    );
+    const { templates, diagnostics } = await loadComposerTemplates(root, { user: bomDir });
+    expect(diagnostics).toEqual([]);
+    expect(templates).toHaveLength(1);
+    expect(templates[0]).toMatchObject({
+      name: "summarize", description: "Summarize a file",
+      argumentHint: "<file>", content: "Summarize $1.",
+    });
+  });
+
   it("degrades to an empty list when directories are missing", async () => {
     const { templates, diagnostics } = await loadComposerTemplates(root, {
       project: join(root, "absent-a"),
