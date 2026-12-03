@@ -7666,17 +7666,17 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
 
 #### E2E-234：工作区安全拒绝名单与忽略层
 
-- **前提条件**：一个项目包含 `.env`、`.env.example`、`server.pem`、`keys/id_rsa`、
+- **前提条件**：一个项目包含 `.env`、`.env.example`、`server.pem`、`.npmrc`、`keys/id_rsa`、
   `notes.txt`、`node_modules/pkg/index.js`、`generated/out.txt`、`debug.log`，以及
   根目录下写有 `generated/` 的 `.pi-desktopignore`。每个文件都包含单词 `needle`。
   会话为 Agent 模式，权限模式 `auto`。
-- **步骤**：1）请求 `Read` `.env`，再请求 `Read` `.env.example`。2）请求 `Write`
+- **步骤**：1）请求 `Read` `.env` 和 `.npmrc`，再请求 `Read` `.env.example`。2）请求 `Write`
   到 `keys/id_rsa`。3）对 `needle` 运行无范围的 `Grep` 和 `Glob`。4）以
   `path: node_modules/pkg` 和 `path: generated` 运行 `Grep`。5）分别在安装了系统 `rg`
   和设置 `PI_DESKTOP_DISABLE_RG=1` 的情况下重复步骤 1。
 - **预期**：步骤 1 和 2 以 `WORKSPACE_PATH_DENIED` 失败，`.env.example` 的读取成功，
   且不会创建 `keys/id_rsa` 文件。无范围搜索只列出 `notes.txt` 和 `.env.example`：
-  `.env`、`server.pem`、`node_modules`、`generated` 和 `debug.log` 都不出现。显式路径
+  `.env`、`.npmrc`、`server.pem`、`node_modules`、`generated` 和 `debug.log` 都不出现。显式路径
   搜索各返回一条命中。进程内遍历器与 `rg` 快速路径产生相同的文件集。
 - **链接规格**：`03-runtime/15-workspace-ignore-rules.md`、
   `03-runtime/08-error-codes.md` §3.3、D032
