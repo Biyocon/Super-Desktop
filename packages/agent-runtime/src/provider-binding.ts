@@ -250,6 +250,11 @@ function requiresAdaptiveThinking(
   );
 }
 
+function isMistralEndpoint(baseUrl: string): boolean {
+  const hostname = URL.parse(baseUrl)?.hostname;
+  return hostname === "mistral.ai" || hostname?.endsWith(".mistral.ai") === true;
+}
+
 export function buildProviderModel(
   provider: RuntimeProviderConfig,
 ): Model<Api> {
@@ -292,6 +297,7 @@ export function buildProviderModel(
           ...(catalogModel.compat ?? {}),
           ...(zhipuCompat ?? {}),
           ...(deepseekCompat ?? {}),
+          ...(isMistralEndpoint(baseUrl) ? { supportsStore: false } : {}),
           supportsDeveloperRole: catalogModel.compat?.supportsDeveloperRole === true,
         }
       : binding.api === "anthropic-messages" && requiresAdaptiveThinking(catalogModel)

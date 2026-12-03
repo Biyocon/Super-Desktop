@@ -547,6 +547,39 @@ describe("createProviderModels auth resolution", () => {
   });
 });
 
+describe("Mistral Chat Completions requests", () => {
+  it.each([
+    ["https://api.mistral.ai/v1", "mistral", "mistral-large-latest", false],
+    ["https://api.mistral.ai/v1", "custom", "deepseek-v4-1-flash-1017", false],
+    ["https://api.openai.com/v1", "mistral", "gpt-4o", true],
+  ] as const)("uses the store field for %s / %s / %s only when supported", async (
+    baseUrl, vendorKey, modelId, hasStore,
+  ) => {
+    const provider = { ...keyedProvider, baseUrl, vendorKey, modelId };
+    const requests: Record<string, unknown>[] = [];
+    const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    const model = buildProviderModel(provider);
+    await createProviderModels(provider, model).streamSimple(model, {
+      messages: [{ role: "user", content: "hello", timestamp: 1 }],
+    }, { fetch }).result();
+
+    expect(requests).toHaveLength(1);
+    expect(Object.hasOwn(requests[0], "store")).toBe(hasStore);
+    if (modelId.startsWith("deepseek")) {
+      expect(model.compat).toMatchObject({
+        requiresReasoningContentOnAssistantMessages: true,
+        requiresNonEmptyReasoningReplay: true,
+      });
+    }
+  });
+});
+
 describe("explicit extended thinking levels", () => {
   it("sends enabled xhigh and max values instead of clamping them to high", async () => {
     const thinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"] as const;
