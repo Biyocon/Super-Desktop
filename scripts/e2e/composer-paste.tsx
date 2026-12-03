@@ -37,6 +37,7 @@ declare global {
   var composerPreviewPressKey: (key: string) => Promise<void>;
   var composerPreviewCapture: (() => Promise<void>) | undefined;
   var composerPasteProbe: () => Promise<unknown>;
+  var composerSubmissionProbe: (imagePath: string) => Promise<void>;
 }
 const assert = (value: unknown, message: string) => {
   if (!value) throw new Error(message);
@@ -108,13 +109,22 @@ function Fixture({ sessionId, t, workspacePath }: { sessionId: string; t: TFunct
   );
 }
 
-globalThis.composerPasteProbe = async () => {
+async function fixtureI18n() {
   const i18n = createInstance();
   await i18n.init({
     lng: "en",
     resources: { en: { translation: en } },
     interpolation: { escapeValue: false },
   });
+  return i18n;
+}
+
+globalThis.composerSubmissionProbe = async (imagePath) => {
+  await verifyComposerSubmission(imagePath, await fixtureI18n());
+};
+
+globalThis.composerPasteProbe = async () => {
+  const i18n = await fixtureI18n();
   const host = document.createElement("div");
   document.body.append(host);
   const errors: unknown[] = [];
@@ -452,7 +462,7 @@ globalThis.composerPasteProbe = async () => {
     const dialog = () => document.querySelector<HTMLDialogElement>("dialog.composer-image-preview[open]");
     const until = async (condition: () => unknown, message: string) => {
       const deadline = performance.now() + 5000;
-      while (!condition() && performance.now() < deadline) await new Promise(requestAnimationFrame);
+      while (!condition() && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 16));
       assert(condition(), `${message}; errors=${errors.map(String)}; dialog=${dialog()?.textContent}; image=${dialog()?.querySelector("img")?.outerHTML}`);
     };
     let previewCheck = 0;
@@ -478,9 +488,11 @@ globalThis.composerPasteProbe = async () => {
     const preview = await previewReady();
     editor.focus();
     assert(dialog()!.contains(document.activeElement), "modal allowed background input focus");
-    button(i18n.t("chat.imagePreview.fit")).focus();
+    const zoomIn = button(i18n.t("menu.zoomIn"));
+    zoomIn.focus();
     await globalThis.composerPreviewPressKey("Tab");
-    assert(dialog()!.contains(document.activeElement), "Tab escaped the preview");
+    assert(dialog()!.contains(document.activeElement) && document.activeElement !== zoomIn,
+      "Tab must move focus within the preview");
     assert(preview.naturalWidth === 1 && preview.getBoundingClientRect().width === 1,
       "small image must not be stretched to fill the window");
     assert(!useAppStore.getState().workPanelOpen, "preview opened the work panel");
@@ -510,8 +522,8 @@ globalThis.composerPasteProbe = async () => {
       assert(readEditorValue(editor) === beforePreview && submitted === 0,
         "preview key altered or sent the draft");
       await globalThis.composerPreviewPressKey("Escape");
-      await until(() => !dialog(), "native Escape did not dismiss the preview");
-      assert(!dialog() && document.activeElement === chip, "cancel did not close and restore attachment focus");
+      await until(() => !dialog() && document.activeElement === chip,
+        "native Escape must close the preview and restore attachment focus");
     }
     // The isolated host supplies real images within the allowed scratch directory.
     const wide = createFileReference(imageReference.path.replace(/[^/\\]+$/, "wide-fixture.png"), "wide.png", "paste-a", {
@@ -798,10 +810,8 @@ globalThis.composerPasteProbe = async () => {
     flushSync(() => root.render(null));
     resetComposerDraftCache();
 
-    await verifyComposerSubmission(imageReference.path, i18n);
     return {
       ok: true,
-      fullComposerSubmissionAndOverflow: true,
       mixedShortText: true,
       multilineAndUndoRedo: true,
       fileReferenceUndoRedo: true,

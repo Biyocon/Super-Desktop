@@ -3223,8 +3223,9 @@ Anatomy:
   outside the image, and release/cancel ends it without dismissing the modal.
   A visible portion remains in bounds. Fit reset and switching images recenter
   the image; switching images also resets zoom. Escape,
-  the close button, or a blank-area click dismisses it and restores the prior
-  input focus/caret. Focus remains inside the modal, and native plugin surfaces
+  the close button, or a blank-area click dismisses it. Focus returns to the
+  attachment button after keyboard activation, or to the input and its caret
+  when the input previously had focus. Focus remains inside the modal, and native plugin surfaces
   are hidden while it is open. The remove button never opens or submits.
   Thumbnails and previews use the bounded, contained `fs/readImageDataUrl`
   bridge, including allowed scratch files when no project is open. Missing,

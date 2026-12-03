@@ -4951,7 +4951,7 @@ eleven-tool-round desktop paths are verified by
 - **里程碑**：M5
 - **状态**：单元覆盖（`composer-paste-files.test.mjs`、`composer-clipboard.test.mjs`）；
   `pnpm test:e2e:composer-paste` 挂载真实 ComposerInput、草稿/粘贴 hook、文件查看器、
-  生产 CSS 和沙盒 preload，以 Chromium ClipboardEvent 注入混合数据与原生 File，
+  生产 CSS 和沙盒 preload。先运行包括 `/compact` 在内的完整 Composer 提交场景，再运行粘贴及图片预览场景。以 Chromium ClipboardEvent 注入混合数据与原生 File，
   调用真实暂存文件写入器和受限文件读取器，核对字节并解码预览图片。
   需先构建桌面、安装 Electron，并有图形会话
   （Linux 可用 Xvfb）。测试不修改系统剪贴板，也不操作 Word；Word/各平台旅程

@@ -7296,7 +7296,8 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 - **Status**: Unit-covered (`composer-paste-files.test.mjs`,
   `composer-clipboard.test.mjs`, `composer-native-deletion.test.mjs`); `pnpm test:e2e:composer-paste` mounts the real
   ComposerInput, draft/paste hooks, file viewer, production CSS and sandboxed
-  preload. It dispatches Chromium ClipboardEvents with synthetic mixed data
+  preload. It runs the full Composer submission scenarios, including `/compact`,
+  before the paste and image-preview scenarios. It dispatches Chromium ClipboardEvents with synthetic mixed data
   and native File objects, exercises the real scratch writer and contained
   file reader, compares saved bytes and decodes the preview image. Requires
   a desktop build, installed Electron and a graphical session (Xvfb on Linux).
