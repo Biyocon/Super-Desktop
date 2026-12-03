@@ -20,6 +20,7 @@ import type {
   ThinkingLevel,
 } from "@pi-desktop/shared";
 import { genericModelConfig, type ModelConfig } from "@pi-desktop/agent-runtime";
+import { retiredRelayModel } from "./models-dev-retired-relay-models.ts";
 
 export const MODELS_DEV_API_URL = "https://models.dev/api.json";
 export const MODELS_DEV_TIMEOUT_MS = 10_000;
@@ -1500,6 +1501,9 @@ export class ModelsDevCatalog {
         borrowed = this.borrowedAcrossProviders(input, fallbackId);
         if (borrowed) break;
       }
+    }
+    if (!borrowed && !preferredProvider && pool.length === 0) {
+      borrowed = retiredRelayModel(input, requested);
     }
     // Cache the result (a miss included) so a repeated miss is also O(1) and
     // cannot grow the candidate index with query-dependent keys.

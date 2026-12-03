@@ -499,8 +499,14 @@ the matcher; a known catalog provider selected by vendor key or API URL limits
 the lookup to that provider, never borrowing another provider's capabilities.
 These aliases attach published metadata only: they do not alter the configured
 wire model ID or prove that a suffix enables reasoning. An unmatched free-form
-ID remains an unknown generic model with no inferred capabilities; only a
-published record or explicit binding settings can supply them.
+ID remains a generic model unless an explicit binding supplies capabilities
+or the retired-model fallback applies.
+
+On custom relays with no known provider, the exact IDs `claude-sonnet-4-5`
+and `claude-sonnet-4-5-20250929` can use the last published Sonnet 4.5
+capabilities and limits. The fallback runs after live catalog lookup and
+requires the catalog to have no candidates. It supplies neither pricing nor
+transport settings and does not add either model to discovery.
 
 #### 11.3.1 Cross-provider exact-id fallback
 
