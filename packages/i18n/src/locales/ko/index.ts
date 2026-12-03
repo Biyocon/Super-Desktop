@@ -159,6 +159,7 @@ export const ko = {
     resizeChatWidth: "대화 너비 조절",
     chatWidth: "대화 너비: {{width}}픽셀",
     sessionActions: "세션 작업",
+    deletingTask: "삭제 중 · {{title}}…",
     renameTask: "작업 이름 바꾸기",
     sessionRunning: "작업 중",
     sessionSelected: "선택됨",

@@ -63,6 +63,7 @@ import { BrandLogo } from "./BrandLogo";
 import { NotificationCenter } from "./NotificationCenter";
 import { ProjectEditDialog } from "./ProjectEditDialog";
 import { useArmedDelete } from "../hooks/use-armed-delete";
+import { useSessionDeleteProgress } from "../hooks/use-session-delete-progress";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { SessionRenameDialog } from "./SessionRenameDialog";
 import { useUpdateState } from "../hooks/use-update-state";
@@ -256,7 +257,7 @@ export function Sidebar({
   const archiveSessionAction = useAppStore((s) => s.archiveSession);
   const restoreSession = useAppStore((s) => s.restoreSession);
   const renameSession = useAppStore((s) => s.renameSession);
-  const deleteSessionAction = useAppStore((s) => s.deleteSession);
+  const { deletingSessionIds, deleteWithProgress } = useSessionDeleteProgress(useAppStore((s) => s.deleteSession));
   const deleteProjectAction = useAppStore((s) => s.deleteProject);
   const setSessionSort = useAppStore((s) => s.setSessionSort);
   const moveSessionProject = useAppStore((s) => s.moveSessionProject);
@@ -1288,8 +1289,7 @@ export function Sidebar({
           )
       : undefined;
     try {
-      const deleted = await deleteSessionAction(session.id);
-      if (!deleted) return;
+      if (!(await deleteWithProgress([session.id])).length) return;
       if (wasActive) {
         if (next) await selectProjectSession(next);
         else await newSession({ projectPath: session.projectPath ?? null });
@@ -1305,6 +1305,7 @@ export function Sidebar({
    * its own. The menu stays open between the two clicks.
    */
   const requestDeleteSession = (session: SessionSummary) => {
+    if (deletingSessionIds.has(session.id)) return;
     if (armedDelete !== session.id) {
       setArmedDelete(session.id);
       return;
@@ -1321,18 +1322,14 @@ export function Sidebar({
     const toDelete = sessions.filter(
       (s) => ids.includes(s.id) && s.source !== "pi-native",
     );
-    const deletedIds = new Set<string>();
-    for (const session of toDelete) {
-      if (runningSessions[session.id]) {
+    const queued = toDelete.filter(({ id }) => {
+      if (runningSessions[id]) {
         showToast(t("nav.deleteRunningSessionBlocked"), { variant: "warning" });
-        continue;
+        return false;
       }
-      try {
-        if (await deleteSessionAction(session.id)) deletedIds.add(session.id);
-      } catch (error) {
-        reportError(error);
-      }
-    }
+      return true;
+    });
+    const deletedIds = new Set(await deleteWithProgress(queued.map(({ id }) => id), reportError));
     // If we deleted the active session, create or select a fallback
     if (deletedIds.has(activeSessionId ?? "")) {
       const remaining = sessions.find(
@@ -1695,6 +1692,8 @@ export function Sidebar({
         ?? projectName(normalizedProjectPath, projectMetaFor(normalizedProjectPath, projectMeta).name)
       : t("nav.hoverCardTemporarySpace");
     const active = page === "chat" && selectedSessionId === session.id;
+    const deleting = deletingSessionIds.has(session.id);
+    const title = taskTitle(session.title);
     const archived = sessionArchived(session, meta);
     const running = Boolean(runningSessions[session.id]);
     const hasPendingPermission = (pendingPermissions[session.id]?.length ?? 0) > 0;
@@ -1709,9 +1708,9 @@ export function Sidebar({
         key={session.id}
         className={`thread-item ${active ? "active" : ""} ${archived ? "archived" : ""} ${draggingSessionId === session.id ? "is-dragging" : ""} ${selectedIds.has(session.id) ? "selected" : ""}`}
         data-sidebar-session-row={session.id}
-        draggable={!running}
+        draggable={!running && !deleting}
         onDragStart={(event) => {
-          if (running) {
+          if (running || deleting) {
             event.preventDefault();
             return;
           }
@@ -1731,6 +1730,7 @@ export function Sidebar({
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          if (deleting) return;
           // If right-clicking a non-selected row while multi-select is active,
           // add it to the selection instead of replacing.
           if (selectedIds.size > 0 && !selectedIds.has(session.id)) {
@@ -1777,7 +1777,7 @@ export function Sidebar({
           {session.source === "pi-native" ? (
             <span className="thread-item-source" title="Native Pi session">Pi</span>
           ) : null}
-          <span className="thread-item-title">{taskTitle(session.title)}</span>
+          <span className="thread-item-title">{deleting ? t("nav.deletingTask", { title }) : title}</span>
           {options?.global ? (
             <span className="thread-item-project">
               {owningProject}
@@ -1789,12 +1789,14 @@ export function Sidebar({
             type="button"
             className="thread-item-more"
             data-action="session-menu"
+            aria-disabled={deleting}
             tooltip={t("nav.sessionActions", { defaultValue: "Session actions" })}
             ariaLabel={t("nav.sessionActions", { defaultValue: "Session actions" })}
             aria-haspopup="menu"
             aria-expanded={sessionMenu === session.id}
             onClick={(event) => {
               event.stopPropagation();
+              if (deleting) return;
               if (sessionMenu === session.id) {
                 closeMenus();
                 return;

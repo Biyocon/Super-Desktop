@@ -149,6 +149,7 @@ export const ptBR = {
     resizeChatWidth: "Redimensionar largura da conversa",
     chatWidth: "Largura da conversa: {{width}} pixels",
     sessionActions: "Ações da sessão",
+    deletingTask: "Excluindo {{title}}…",
     renameTask: "Renomear tarefa",
     sessionRunning: "Trabalhando",
     sessionSelected: "Selecionada",

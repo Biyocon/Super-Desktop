@@ -67,10 +67,44 @@ async function checkSidebar(id: string) {
     host.remove();
   }
 
+  let finishDelete: ((deleted: boolean) => void) | undefined;
+  calls.length = 0;
+  useAppStore.setState({
+    sessions, runningSessions: {}, activeSessionId: idleId,
+    deleteSession: (sessionId) => {
+      calls.push(sessionId);
+      return new Promise<boolean>((resolve) => { finishDelete = resolve; });
+    },
+  });
+  const progressHost = document.createElement("div");
+  document.body.append(progressHost);
+  const progressRoot = createRoot(progressHost);
+  try {
+    flushSync(() => progressRoot.render(sidebar));
+    const menu = `[data-sidebar-session-row="${id}"] [data-action="session-menu"]`;
+    click(menu);
+    click('[data-action="delete-session"]');
+    click('[data-action="delete-session"]');
+    await frame();
+    const row = document.querySelector<HTMLElement>(`[data-sidebar-session-row="${id}"]`);
+    assert(row?.textContent?.includes("Deleting Running"), "row must show pending deletion");
+    assert(row.querySelector('[data-action="session-menu"]')?.getAttribute("aria-disabled") === "true", "pending row menu must be unavailable");
+    click(menu);
+    assert(calls.length === 1, "pending deletion must not start twice");
+    assert(finishDelete, "delete promise must be pending");
+    finishDelete(false);
+    await frame();
+    assert(row?.textContent?.includes("Running") && !row.textContent?.includes("Deleting"), "refused row must recover its title");
+    assert(row.querySelector('[data-action="session-menu"]')?.getAttribute("aria-disabled") === "false", "refused row menu must be available again");
+  } finally {
+    progressRoot.unmount();
+    progressHost.remove();
+  }
+
   calls.length = 0;
   navigation.length = 0;
   useAppStore.setState({
-    sessions, runningSessions: { [id]: true }, toasts: [],
+    sessions, activeSessionId: id, runningSessions: { [id]: true }, toasts: [],
     deleteSession: async (sessionId) => {
       calls.push(sessionId);
       if (sessionId === idleId) {

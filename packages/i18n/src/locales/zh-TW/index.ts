@@ -152,6 +152,7 @@ export const zhTW = {
     resizeChatWidth: "調整對話寬度",
     chatWidth: "對話寬度：{{width}} 畫素",
     sessionActions: "會話操作",
+    deletingTask: "正在刪除 {{title}}…",
     renameTask: "重新命名任務",
     sessionRunning: "進行中",
     sessionSelected: "已選中",

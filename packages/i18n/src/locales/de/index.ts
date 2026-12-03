@@ -150,6 +150,7 @@ export const de = {
     "resizeChatWidth": "Gesprächsbreite ändern",
     "chatWidth": "Gesprächsbreite: {{width}} Pixel",
     "sessionActions": "Sitzungsaktionen",
+    "deletingTask": "Wird gelöscht · {{title}}…",
     "renameTask": "Aufgabe umbenennen",
     "sessionRunning": "In Arbeit",
     "sessionSelected": "Ausgewählt",

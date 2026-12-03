@@ -157,6 +157,7 @@ export const en = {
     resizeChatWidth: "Resize conversation width",
     chatWidth: "Conversation width: {{width}} pixels",
     sessionActions: "Session actions",
+    deletingTask: "Deleting {{title}}…",
     renameTask: "Rename task",
     sessionRunning: "Working",
     sessionSelected: "Selected",

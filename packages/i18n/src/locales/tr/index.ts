@@ -159,6 +159,7 @@ export const tr = {
     resizeChatWidth: "Sohbet genişliğini ayarla",
     chatWidth: "Sohbet genişliği: {{width}} piksel",
     sessionActions: "Oturum eylemleri",
+    deletingTask: "Siliniyor · {{title}}…",
     renameTask: "Görevi yeniden adlandır",
     sessionRunning: "Çalışıyor",
     sessionSelected: "Seçili",

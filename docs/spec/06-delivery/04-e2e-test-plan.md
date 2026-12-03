@@ -2380,6 +2380,7 @@ identify the platform validation still needed.
 - **Preconditions**: Session exists.
 - **Steps**: 1) Delete a session. 2) Observe session list.
 - **Expected**: Session removed from list; data gone.
+- **Large scratch case**: Create a session with a large scratch tree, confirm deletion, observe the localized pending row and unavailable row menu, then confirm the row disappears promptly while scratch cleanup completes in the background. Restart during cleanup and confirm the startup sweep removes the detached directory. If deletion is refused, the row title and menu recover.
 - **Specs linked**: `03-runtime/04-data-storage.md`
 - **Acceptance**: F (delete session)
 - **Milestone**: M2

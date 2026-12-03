@@ -221,8 +221,7 @@ as binary content.
   event carries `sessionId`; the selected foreground workspace is never used
   for a background preview.
 - **Lifecycle.** Created lazily on the first `Write`/`Edit`/`Bash` or
-  composer clipboard paste of a session. Deleted with `session.delete`. A
-  startup sweep removes scratch dirs whose session no longer exists and dirs
+  composer clipboard paste of a session. `session.delete` and project removal rename the scratch directory and schedule its contents for background deletion, so the session call does not wait for a large tree. Cleanup runs one directory at a time; a startup sweep resumes interrupted cleanup, removes scratch dirs whose session no longer exists and dirs
   untouched for over 7 days (crash/force-quit fallback; no scheduled job
   needed).
 - A project switch does not redirect or cancel a background session's tools;
