@@ -588,8 +588,11 @@ pi.agent.complete(input: {
 The host resolves credentials and runs a one-shot completion with `tools: []`
 through the same path as Composer prompt enhancement. The plugin never receives
 a secret. `includeSessionContext: true` also requires `session.read` and an
-in-flight tool session; the host serializes that context and, if `messages` is
-empty, appends `Please respond to the request.` System prompt
+in-flight tool session. The host includes the latest compaction summary only
+if its anchor is present in the session history. If the anchor is missing,
+the host uses the available history within the usual size limit. If
+`messages` is empty, the host appends `Please respond to the request.`
+System prompt
 ≤ 32 KiB; combined messages ≤ 200k characters; eight calls per plugin per
 rolling 60s (`RATE_LIMITED`); 90s budget (`TIMEOUT`). Provider 429 and other
 transient provider failures are retried inside the same call under the shared

@@ -478,7 +478,9 @@ pi.agent.complete(input: {
 
 宿主解析凭据，并通过与 Composer 提示增强相同的路径发起 `tools: []` 的一次性补全。
 插件拿不到密钥。`includeSessionContext: true` 还需要 `session.read` 以及进行中的
-工具会话。system ≤ 32 KiB；消息合计 ≤ 200k 字符；每个插件每滚动 60 秒 8 次
+工具会话。仅当会话历史中仍有对应的锚点时，宿主才附加最新的压缩摘要；
+如果锚点缺失，则在通常的大小限制内使用现有历史。
+system ≤ 32 KiB；消息合计 ≤ 200k 字符；每个插件每滚动 60 秒 8 次
 （`RATE_LIMITED`）；预算 90 秒（`TIMEOUT`）。
 
 ### 剪贴板/外壳

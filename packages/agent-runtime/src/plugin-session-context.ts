@@ -80,13 +80,9 @@ export function pluginLlmContextFromTranscript(
   let source = messages.filter((message) => !message.parentToolCallId);
 
   const throughId = options.compaction?.throughMessageId;
-  const summary = options.compaction?.summary?.trim();
-  if (summary && throughId) {
-    const index = source.findIndex((message) => message.id === throughId);
-    if (index >= 0) {
-      source = source.slice(index + 1);
-    }
-  }
+  const checkpointIndex = throughId ? source.findIndex((message) => message.id === throughId) : -1;
+  const summary = checkpointIndex >= 0 ? options.compaction?.summary?.trim() : undefined;
+  if (summary) source = source.slice(checkpointIndex + 1);
 
   if (options.stripToolName) {
     for (let index = source.length - 1; index >= 0; index--) {
