@@ -217,6 +217,8 @@ export async function verifyComposerSubmission(imagePath: string, i18n: i18n) {
         sendButton().click();
         await entered;
         await painted();
+        assert(editor().textContent === "",
+          "submitted /compact must clear before its checkpoint completes");
         if (change === "attachment") {
           prefill("/compact", [attachment]);
         } else if (change === "reentered") {

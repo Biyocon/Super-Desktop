@@ -1569,17 +1569,19 @@ identify the platform validation still needed.
 #### E2E-011c-1: Preserve newer drafts after command completion
 
 - **Preconditions**: Sessions A and B exist; the `/compact` API response can be held pending.
-- **Steps**: In A, submit `/compact` and hold its response. Replace the command
-  text with a new draft, then release the response. Repeat with an image added
+- **Steps**: In A, submit `/compact` and hold its response. Confirm the
+  submitted command clears before the response arrives. Write a new draft,
+  then release the response. Repeat with an image added
   to the unchanged command text, and with navigation to B before completion.
   For the `reentered` variant, while compact is pending replace the editor text
   with temporary text and dispatch `input`, then type the exact `/compact`
   again and dispatch `input` before releasing the response. Finally run the
   command without editing its draft.
-- **Expected**: Completion preserves newer text and image attachments in A;
+- **Expected**: The submitted command clears while compaction is pending.
+  Completion preserves newer text and image attachments in A;
   B's draft is untouched, and returning to A restores its newer draft. The
   `reentered` case still displays `/compact` after success even though its final
-  text equals the submitted value. An unchanged submitted command draft clears.
+  text equals the submitted value. An unchanged submitted command draft remains clear.
 - **Coverage**: `scripts/e2e/composer-submission.tsx`, executed by
   `pnpm test:e2e:composer-paste`; real desktop recording uses isolated data and
   a local model with a controlled response delay.
