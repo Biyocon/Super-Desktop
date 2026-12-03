@@ -253,6 +253,8 @@ Rules:
   interrupted append, including a partial UTF-8 character. Later complete
   messages and the last readable compaction checkpoint remain available after
   the writer separates the damaged line from a new record.
+  The revision archive also skips damaged lines so earlier and later snapshots
+  can still be restored independently.
 - A `revision_live` line is meaningful only while its branch is the live
   transcript suffix. Three writers keep that true: `archive_live_branch`
   (revision switch) and `archive_discarded_regenerate_branch` (regenerate,

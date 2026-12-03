@@ -1133,16 +1133,16 @@ pub fn read_revision(
     // (byte offset, line kind) of every matching line, oldest first.
     let mut matches: Vec<(u64, &'static str)> = Vec::new();
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
         // A rejected snapshot must not leave its capacity attached to every
         // following read.
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 {
             break;
         }
@@ -1150,10 +1150,12 @@ pub fn read_revision(
         // before the next record, which turns it into a complete line that this
         // head read rejects on its own; until then there is nothing after it to
         // find, so the scan is done.
-        if !line.ends_with('\n') {
+        if !line.ends_with(b"\n") {
             break;
         }
-        if let Some((kind, root, index)) = revision_line_head(line.trim()) {
+        if let Some((kind, root, index)) =
+            transcript_line(&line, &path).and_then(revision_line_head)
+        {
             if root == root_user_id && index == revision_index {
                 matches.push((offset, kind));
             }
@@ -1162,14 +1164,16 @@ pub fn read_revision(
     }
     for (offset, kind) in matches.iter().rev() {
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
         line.clear();
         reader.seek(SeekFrom::Start(*offset))?;
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             continue;
         }
-        let body = line.trim();
+        let Some(body) = transcript_line(&line, &path) else {
+            continue;
+        };
         let decoded = if *kind == "revision_live" {
             serde_json::from_str::<LiveRevisionRecord>(body)
                 .ok()
@@ -1952,6 +1956,37 @@ mod tests {
             panic!("the family the line actually names is still readable");
         };
         assert_eq!(found.messages.len(), 1);
+    }
+
+    #[test]
+    fn interrupted_utf8_revision_append_keeps_other_snapshots() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let revision = |index, text| RevisionRecord {
+            turns: Default::default(),
+            root_user_id: "u1".into(),
+            revision_index: index,
+            created_at: "2026-07-26T00:00:00Z".into(),
+            messages: vec![record("m1", text)],
+        };
+        append_revision(root, "s1", &revision(1, "Før")).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(revisions_path(root, "s1").unwrap())
+            .unwrap()
+            .write_all(b"{\"type\":\"revision\",\"messages\":[{\"text\":\"\xe2\x82")
+            .unwrap();
+        assert!(read_revision(root, "s1", "u1", 1).unwrap().is_some());
+
+        append_revision(root, "s1", &revision(2, "Efter")).unwrap();
+        for (index, text) in [(1, "Før"), (2, "Efter")] {
+            let Some(RevisionPayload::Stored(found)) =
+                read_revision(root, "s1", "u1", index).unwrap()
+            else {
+                panic!("expected stored revision {index}");
+            };
+            assert_eq!(found.messages[0].blocks[0]["text"], text);
+        }
     }
 
     /// A crash mid-append is terminated by the next append rather than repaired,
