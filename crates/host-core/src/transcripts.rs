@@ -395,20 +395,20 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
             .with_context(|| format!("seek {}", path.display()))?;
     }
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 {
             break;
         }
         // A torn trailing line (crash mid-append) has no newline yet. Keeping it
         // out of both the offsets and `file_len` lets a later refresh pick it up
         // once the writer completes it.
-        if !line.ends_with('\n') {
+        if !line.ends_with(b"\n") {
             break;
         }
-        match sniff_line_kind(line.trim_end()) {
+        match transcript_line(&line, path).and_then(sniff_line_kind) {
             Some("message") => layout.message_offsets.push(offset),
             Some("compaction") => layout.compaction_offsets.push(offset),
             _ => {}
@@ -417,11 +417,22 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
         // A skipped multi-megabyte line must not leave its capacity attached to
         // every following read.
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     layout.file_len = offset;
     Ok(layout)
+}
+
+/// Decode one record without letting invalid UTF-8 hide subsequent records.
+fn transcript_line<'a>(bytes: &'a [u8], path: &Path) -> Option<&'a str> {
+    match std::str::from_utf8(bytes) {
+        Ok(line) => Some(line.trim()),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "skipping invalid UTF-8 transcript line");
+            None
+        }
+    }
 }
 
 /// Serialize one JSONL line with its `type` discriminator first.
@@ -734,16 +745,18 @@ pub fn read_transcript_window_with_layout(
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     for (offset, is_message) in wanted {
         reader
             .seek(SeekFrom::Start(offset))
             .with_context(|| format!("seek {}", path.display()))?;
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             continue;
         }
-        let trimmed = line.trim();
+        let Some(trimmed) = transcript_line(&line, &path) else {
+            continue;
+        };
         if is_message {
             match serde_json::from_str::<MessageRecord>(trimmed) {
                 Ok(record) => out.messages.push(record),
@@ -760,7 +773,7 @@ pub fn read_transcript_window_with_layout(
             }
         }
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     Ok(out)
@@ -783,18 +796,21 @@ pub fn read_transcript_window(
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let end = message_limit.map(|limit| message_start.saturating_add(limit));
     let mut message_index = 0usize;
     let mut out = TranscriptRead::default();
     loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
+        let Some(trimmed) = transcript_line(&line, &path) else {
+            continue;
+        };
         // Classify by a bounded prefix scan: a full parse here walks every byte
         // of a large tool payload before the line is even selected.
-        let Some(kind) = sniff_line_kind(line.trim_end()) else {
+        let Some(kind) = sniff_line_kind(trimmed) else {
             tracing::warn!(path = %path.display(), "skipping unparseable transcript line");
             continue;
         };
@@ -804,7 +820,7 @@ pub fn read_transcript_window(
                 message_index += 1;
                 let selected = index >= message_start && end.is_none_or(|limit| index < limit);
                 if selected {
-                    match serde_json::from_str::<MessageRecord>(line.trim()) {
+                    match serde_json::from_str::<MessageRecord>(trimmed) {
                         Ok(record) => out.messages.push(record),
                         Err(error) => {
                             tracing::warn!(path = %path.display(), %error, "skipping invalid message line");
@@ -812,7 +828,7 @@ pub fn read_transcript_window(
                     }
                 }
             }
-            "compaction" => match serde_json::from_str::<CompactionRecord>(line.trim()) {
+            "compaction" => match serde_json::from_str::<CompactionRecord>(trimmed) {
                 Ok(record) => out.compactions.push(record),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid compaction line");
@@ -824,7 +840,7 @@ pub fn read_transcript_window(
         // following read. The selected full-history path intentionally keeps
         // the buffer reusable because it is already paying for every record.
         if message_limit.is_some() && line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     Ok(out)
@@ -1234,6 +1250,48 @@ mod tests {
             vec!["m1", "m2"],
             "the record after a torn tail must survive"
         );
+    }
+
+    #[test]
+    fn history_recovers_when_an_interrupted_append_splits_utf8() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let stamp = "2026-07-26T00:00:00Z";
+        append_message(root, "s1", stamp, &record("m1", "Før")).unwrap();
+        append_message(root, "s1", stamp, &record("m2", "Anker")).unwrap();
+        append_compaction(root, "s1", stamp, &compaction()).unwrap();
+        let base = refresh_layout(root, "s1", TranscriptLayout::default()).unwrap();
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(transcript_path(root, "s1").unwrap())
+                .unwrap();
+            file.write_all(b"{\"type\":\"compaction\",\"id\":\"torn\",\"summary\":\"\xe2\x82")
+                .unwrap();
+        }
+
+        let interrupted = refresh_layout(root, "s1", base.clone()).unwrap();
+        assert_eq!(interrupted.file_len, base.file_len);
+        assert_eq!(interrupted.compaction_offsets, base.compaction_offsets);
+        append_message(root, "s1", stamp, &record("m3", "Efter")).unwrap();
+
+        let full = read_transcript_with_compactions(root, "s1").unwrap();
+        assert_eq!(
+            full.messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m1", "m2", "m3"]
+        );
+        assert_eq!(full.compactions.len(), 1);
+        assert_eq!(full.compactions[0].id, "compact-1");
+
+        let grown = refresh_layout(root, "s1", interrupted).unwrap();
+        assert_eq!(grown.message_count(), 3);
+        assert_eq!(grown.compaction_offsets, base.compaction_offsets);
+        let tail = read_transcript_window_with_layout(root, "s1", &grown, 2, Some(1)).unwrap();
+        assert_eq!(tail.messages[0].id, "m3");
+        assert_eq!(tail.compactions[0].id, "compact-1");
     }
 
     fn record(id: &str, text: &str) -> MessageRecord {

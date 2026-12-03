@@ -249,8 +249,10 @@ Rules:
   providerId / status / error / revision fields).
 - Timestamps in files are RFC3339 wire spellings (readability); the DB index
   keeps integer ms.
-- Readers skip unknown `type` lines and a torn trailing line: new line kinds
-  need no migration, and a crash mid-append cannot poison the file.
+- Transcript readers skip unknown `type` lines and records broken by an
+  interrupted append, including a partial UTF-8 character. Later complete
+  messages and the last readable compaction checkpoint remain available after
+  the writer separates the damaged line from a new record.
 - A `revision_live` line is meaningful only while its branch is the live
   transcript suffix. Three writers keep that true: `archive_live_branch`
   (revision switch) and `archive_discarded_regenerate_branch` (regenerate,

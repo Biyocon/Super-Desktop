@@ -210,6 +210,23 @@ try {
   await owner.client.request("session/delete", { sessionId: created.session.id });
   const gone = await owner.client.request("session/list");
   record("session-delete-removes-on-host", !gone.sessions.some((session) => session.id === created.session.id));
+  const recovery = await owner.client.request("session/create", { title: "Transcript recovery", projectId: registered.project.id });
+  const recoveryId = recovery.session.id;
+  assert(/^[a-zA-Z0-9_-]+$/.test(recoveryId), "unexpected fixture session id");
+  const transcriptDir = join(dataDir, "sessions");
+  mkdirSync(transcriptDir, { recursive: true });
+  const stamp = recovery.session.createdAt;
+  const messageLine = (id, text) => JSON.stringify({
+    type: "message", id, role: "user", createdAt: stamp, blocks: [{ type: "text", text }],
+  }) + "\n";
+  writeFileSync(join(transcriptDir, recoveryId + ".jsonl"), Buffer.concat([
+    Buffer.from(JSON.stringify({ type: "session", schema: 1, sessionId: recoveryId, createdAt: stamp }) + "\n"),
+    Buffer.from(messageLine("before-interruption", "Før")),
+    Buffer.from('{"type":"message","id":"interrupted","blocks":[{"type":"text","text":"'),
+    // A later append has terminated the line that ended mid-character.
+    Buffer.from([0xe2, 0x82, 0x0a]),
+    Buffer.from(messageLine("after-interruption", "Efter")),
+  ]));
   await owner.client.close();
 
   // Restart: identity and the paired device survive; a fresh epoch resyncs.
@@ -219,6 +236,10 @@ try {
   const owner3 = client(`ws://127.0.0.1:${again.info.port}/v1/racp/ws`, paired.deviceToken);
   const init3 = await owner3.client.connect();
   record("device-credential-survives-restart", init3.principal.roles.includes("owner"));
+  const recovered = await owner3.client.request("session/attach", { sessionId: recoveryId });
+  const ids = recovered.snapshot?.items.map((item) => item.id);
+  record("transcript-restores-around-interrupted-utf8-append",
+    ids?.length === 2 && ids[0] === "before-interruption" && ids[1] === "after-interruption");
   await owner3.client.close();
 } catch (error) {
   record("headless-remote-host-e2e", false, `${error?.message ?? error}\n${stderr.slice(-3000)}`);
