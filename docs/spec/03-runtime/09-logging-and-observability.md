@@ -160,7 +160,9 @@ per-request latency records.
 ## 6. Redaction rules
 
 1. Keys matching token, secret, password, API key, authorization, cookie,
-   credential, private key, or client secret are redacted.
+   credential, private key, or client secret are redacted before audit rows are
+   stored, including nested fields and the `privateKey`, `private_key`, and
+   `private-key` spellings.
 2. Bearer/Basic credentials, URL user-info, and common provider token formats
    are redacted even when they occur inside a string.
 3. Home, application-data, and log-directory prefixes are normalized to
