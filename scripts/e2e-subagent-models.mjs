@@ -117,7 +117,7 @@ const lines = readNdjsonLines(child.stdout, (line) => {
         ? { id: message.id, result: model("dynamic") }
         : { id: message.id, error: { code: -32000, message: "model is not enabled for delegation" } });
     } else {
-      send({ id: message.id, result: method === "session.get" ? { session: { messages: histories.get(params.id) ?? [] } } : {} });
+      send({ id: message.id, result: method === "session.restoreContext" ? { messages: histories.get(params.id) ?? [], compaction: null, nextCursor: null } : {} });
     }
   } else if (message.id != null) {
     const entry = pending.get(message.id);

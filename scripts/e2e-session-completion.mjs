@@ -39,6 +39,8 @@ let lines;
 let stderr = "";
 const pending = new Map();
 const events = [];
+const restoreCalls = [];
+let beforeRestorePage;
 const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 function rpc(method, params) {
   const id = randomUUID();
@@ -124,7 +126,15 @@ try {
   lines.on("line", (line) => {
     const message = JSON.parse(line);
     if (message.method === "host.proxy") {
-      void host.call(message.params.method, message.params.params).then(
+      const { method, params } = message.params;
+      const callHost = async () => {
+        if (method === "session.restoreContext") {
+          restoreCalls.push(params);
+          await beforeRestorePage?.(params);
+        }
+        return host.call(method, params);
+      };
+      void callHost().then(
         (result) => send({ id: message.id, result }),
         (error) => send({ id: message.id, error: { code: -32000, message: error.message, data: { errorCode: error.errorCode } } }),
       );
@@ -167,6 +177,45 @@ try {
     await runTurn(coordinator, "Ignored caller replacement", delivery, true);
     console.log(`PASS ${scenario}: ledger ${kind} still requires visible output`);
   }
+  const reopened = await createSession("Reopen long transcript");
+  const history = Array.from({ length: 70 }, (_, index) =>
+    uiMessage(index % 2 === 0 ? "user" : "assistant", `restore-fixture-${String(index).padStart(3, "0")}`));
+  await host.call("session.replaceMessages", { sessionId: reopened, messages: history });
+  await host.stop();
+  await host.start(11);
+  responseText = "Resumed after restart";
+  const firstPrompt = "Continue the reopened session";
+  await runTurn(reopened, firstPrompt);
+  const reopenedPayload = JSON.stringify(requests.at(-1).messages);
+  assert.deepEqual(reopenedPayload.match(/restore-fixture-\d{3}/g), history.map(({ content }) => content));
+  assert.equal(reopenedPayload.split(firstPrompt).length - 1, 1, "the current prompt reaches the model once");
+  assert.deepEqual(restoreCalls.filter(({ id }) => id === reopened).map(({ cursor }) => cursor?.position), [undefined, 32, 64]);
+  console.log("PASS E2E-SESSION-context-restore: 70 ordered messages and one current prompt after Host restart");
+
+  const checkpoint = {
+    id: randomUUID(), summary: "previous-checkpoint-summary", throughMessageId: history[39].id,
+    firstKeptMessageId: history[40].id, tokensBefore: 100, createdAt: new Date().toISOString(),
+  };
+  await host.call("session.appendCompaction", { sessionId: reopened, compaction: checkpoint });
+  await rpc("agent.disposeSession", { sessionId: reopened });
+  const firstRestoreCall = restoreCalls.length;
+  beforeRestorePage = async ({ id, cursor }) => {
+    if (id !== reopened || !cursor) return;
+    beforeRestorePage = undefined;
+    await host.call("session.appendCompaction", {
+      sessionId: reopened,
+      compaction: { ...checkpoint, id: randomUUID(), summary: "updated-checkpoint-summary" },
+    });
+  };
+  const retryPrompt = "Continue using the latest summary";
+  await runTurn(reopened, retryPrompt);
+  const compactedPayload = JSON.stringify(requests.at(-1).messages);
+  assert.match(compactedPayload, /updated-checkpoint-summary/);
+  assert.doesNotMatch(compactedPayload, /previous-checkpoint-summary|restore-fixture-000/);
+  assert.match(compactedPayload, /restore-fixture-069/);
+  assert.equal(compactedPayload.split(retryPrompt).length - 1, 1);
+  assert.deepEqual(restoreCalls.slice(firstRestoreCall).map(({ cursor }) => cursor?.position), [undefined, 32, undefined, 32, 64]);
+  console.log("PASS E2E-SESSION-context-restore: retry after checkpoint write keeps the latest summary and tail");
 } finally {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   lines?.close();

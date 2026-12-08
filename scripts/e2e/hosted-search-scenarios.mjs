@@ -85,7 +85,7 @@ export async function runScenarios(bundle, root, timeoutMs, report) {
     await sidecar.prompt(params, "NEW_USER_PROMPT: use the previous search.");
     assertText(sidecar, "FOLLOWUP_FINISHED");
     assert.equal(provider.requests.length, 2);
-    assert.equal(sidecar.hostCalls.filter((call) => call.method === "session.get").length, 1,
+    assert.equal(sidecar.hostCalls.filter((call) => call.method === "session.restoreContext").length, 1,
       "same-config next prompt must reuse the live runtime, not restore history");
   });
 
@@ -188,7 +188,7 @@ export async function runScenarios(bundle, root, timeoutMs, report) {
     const second = await start("after-restart", fixtureHost({ history: restored }));
     await second.prompt(params, "RESTORED_USER_PROMPT: continue using the saved search.");
     assertText(second, "RESTORED_SEARCH_CONTINUED");
-    assert.equal(second.hostCalls.filter((call) => call.method === "session.get").length, 1);
+    assert.equal(second.hostCalls.filter((call) => call.method === "session.restoreContext").length, 1);
     assert.equal(provider.requests.length, 2);
   });
   await run("invalid-search-container", () => {
@@ -202,8 +202,8 @@ export async function runScenarios(bundle, root, timeoutMs, report) {
     // Serve the malformed row to the failing session only: the recovery prompt
     // below opens a clean session that must still be able to run.
     const fixture = fixtureHost({ history: [] });
-    const host = (method, params) => method === "session.get" && params.id === "invalid-history"
-      ? { session: { id: params.id, messages: history } }
+    const host = (method, params) => method === "session.restoreContext" && params.id === "invalid-history"
+      ? { messages: history, compaction: null, nextCursor: null }
       : fixture(method, params);
     const sidecar = await start("runtime", host);
     const healthBefore = await sidecar.call("sidecar.health");
@@ -223,13 +223,13 @@ export async function runScenarios(bundle, root, timeoutMs, report) {
     // re-serialising the harness-side array proves nothing about the child's
     // memory. What this harness can observe is the Host surface: a rejected
     // restore may only read the session through the runtime constructor's
-    // session.get, and may not call any other Host method. In-memory
+    // session.restoreContext, and may not call any other Host method. In-memory
     // immutability of the restored copy is covered by the source replay
     // tests, not here.
     const restoreCalls = sidecar.hostCalls.slice();
-    assert.deepEqual(restoreCalls.filter((call) => call.method !== "session.get"), [],
+    assert.deepEqual(restoreCalls.filter((call) => call.method !== "session.restoreContext"), [],
       "a rejected restore must not issue persistence-mutating Host RPCs");
-    assert.equal(restoreCalls.filter((call) => call.method === "session.get").length, 1,
+    assert.equal(restoreCalls.filter((call) => call.method === "session.restoreContext").length, 1,
       "restore must read the session exactly once before rejecting");
     const healthAfter = await sidecar.call("sidecar.health");
     assert.equal(healthAfter.ok, true, "invalid history must not terminate the process");
@@ -264,8 +264,8 @@ export async function runScenarios(bundle, root, timeoutMs, report) {
       ] },
     }];
     const fixture = fixtureHost({ history: [] });
-    const host = (method, params) => method === "session.get" && params.id === "invalid-history"
-      ? { session: { id: params.id, messages: history } }
+    const host = (method, params) => method === "session.restoreContext" && params.id === "invalid-history"
+      ? { messages: history, compaction: null, nextCursor: null }
       : fixture(method, params);
     const sidecar = await start("runtime", host);
     await sidecar.prompt(parameters(provider.baseUrl, dir, "invalid-history"), "Continue the restored history.");

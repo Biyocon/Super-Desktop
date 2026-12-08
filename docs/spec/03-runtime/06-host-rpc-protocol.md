@@ -302,13 +302,21 @@ to later refresh and inference; the vendor picker does not collect them.
   positive `messageLimit`, before `beforeItemId` when supplied. The remote Host
   uses this method for snapshots and older history. A repeated message ID
   keeps its first position and reads its latest complete record.
+- `session.restoreContext` — reads complete messages oldest first for model and
+  plugin context. Send `{ id }` for the first page, then echo `nextCursor`
+  in `cursor` until `nextCursor` is null. A page has up to 32 messages and
+  targets 8 MiB of transcript data. Large records are returned whole. The
+  latest compaction checkpoint is returned only on the first page. Cursors
+  expire after a transcript write or Host restart. On `CONFLICT`, the runtime
+  discards the pages and retries once from the beginning. An unknown session
+  returns `NOT_FOUND`.
 - `session.get` — accepts an optional renderer read window:
   `messageBefore` is the exclusive zero-based end offset, `messageLimit` is
   the positive page size, and `contentLimit` is the positive character budget
   for the derived display projection. The response includes
   `messageStart` and `hasMoreBefore` when a window is requested. Omitting all
-  three options returns the complete lossless UI projection for sidecar and
-  mutation callers. Window offsets are physical transcript message-line
+  three options returns the complete lossless UI projection for callers that
+  need a session detail. Window offsets are physical transcript message-line
   positions, clamped against the cached transcript layout rather than the
   deduplicated session index counter, and a window is served by seeking to its
   first selected line instead of scanning the history before it.

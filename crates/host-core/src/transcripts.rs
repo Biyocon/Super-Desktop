@@ -193,10 +193,21 @@ pub struct TranscriptLayout {
 }
 
 /// Message IDs keep their first position but read the latest complete record.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 struct HistoryIndex {
+    generation: uuid::Uuid,
     positions: HashMap<String, usize>,
     offsets: Vec<u64>,
+}
+
+impl Default for HistoryIndex {
+    fn default() -> Self {
+        Self {
+            generation: uuid::Uuid::new_v4(),
+            positions: HashMap::new(),
+            offsets: Vec::new(),
+        }
+    }
 }
 
 impl HistoryIndex {
@@ -508,6 +519,84 @@ pub(crate) fn read_history_page(
         messages.push(serde_json::from_slice(&line).context("decode indexed history message")?);
     }
     Ok((messages, start > 0))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreCursor {
+    position: usize,
+    generation: String,
+}
+
+#[derive(Default)]
+pub(crate) struct RestorePage {
+    pub messages: Vec<MessageRecord>,
+    pub compaction: Option<CompactionRecord>,
+    pub next_cursor: Option<RestoreCursor>,
+}
+
+/// Read the next page of model history. A cursor is valid only for the
+/// transcript version that issued it. The byte target leaves records intact.
+pub(crate) fn read_restore_page(
+    data_dir: &Path,
+    session_id: &str,
+    layout: &TranscriptLayout,
+    cursor: Option<&RestoreCursor>,
+) -> Result<Option<RestorePage>> {
+    const MESSAGE_LIMIT: usize = 32;
+    const TARGET_BYTES: usize = 8 * 1024 * 1024;
+    let Some(history) = &layout.history else {
+        return Ok(cursor.is_none().then(RestorePage::default));
+    };
+    let generation = format!("{}:{}", history.generation, layout.file_len);
+    let start = match cursor {
+        Some(cursor)
+            if cursor.generation == generation
+                && cursor.position > 0
+                && cursor.position < history.offsets.len() =>
+        {
+            cursor.position
+        }
+        Some(_) => return Ok(None),
+        None => 0,
+    };
+    let path = transcript_path(data_dir, session_id)?;
+    let mut reader = BufReader::new(File::open(&path)?);
+    let mut line = Vec::new();
+    let mut page = RestorePage::default();
+    let mut bytes = 0;
+    if start == 0 {
+        for &offset in layout.compaction_offsets.iter().rev() {
+            reader.seek(SeekFrom::Start(offset))?;
+            line.clear();
+            reader.read_until(b'\n', &mut line)?;
+            if let Ok(checkpoint) = serde_json::from_slice::<CompactionRecord>(&line) {
+                bytes = line.len();
+                page.compaction = Some(checkpoint);
+                break;
+            }
+        }
+    }
+    for &offset in history.offsets[start..].iter().take(MESSAGE_LIMIT) {
+        reader.seek(SeekFrom::Start(offset))?;
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        if !page.messages.is_empty() && bytes.saturating_add(line.len()) > TARGET_BYTES {
+            break;
+        }
+        page.messages
+            .push(serde_json::from_slice(&line).context("decode indexed history message")?);
+        bytes = bytes.saturating_add(line.len());
+        if bytes >= TARGET_BYTES {
+            break;
+        }
+    }
+    let position = start + page.messages.len();
+    page.next_cursor = (position < history.offsets.len()).then_some(RestoreCursor {
+        position,
+        generation,
+    });
+    Ok(Some(page))
 }
 
 /// Decode one record without letting invalid UTF-8 hide subsequent records.

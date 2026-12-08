@@ -7790,6 +7790,12 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
   界面或真实提供商。候选与基线 SHA 及结果记录于验证报告；既有账本测试另用
   `pnpm test:e2e:collaboration` 运行。
 
+#### E2E-SESSION-context-restore
+
+- **步骤**：重启宿主后重新打开一段含 70 条消息的对话。随后重建会话运行时，并在恢复两页之间写入压缩检查点。
+- **预期**：模型按顺序收到历史消息，当前提示只出现一次。游标失效时，运行时重试并使用更新后的摘要和最近的消息。
+- **命令**：`pnpm test:e2e:session-completion`，使用真实宿主、sidecar 和本地模拟提供方。
+
 #### E2E-SESSION-hover-card-model-and-links：会话 hover 卡片展示可读模型并支持创建关系导航
 
 - **前提条件**：应用中存在一个协作创建的会话、一个独立会话，以及带可读目录名称的 provider/model。侧边栏包含这两个会话。

@@ -243,6 +243,12 @@ type ToolBudgetHealth = {
 - `session.historyPage` — 按正数 `messageLimit` 返回完整消息和 `hasMoreBefore`，
   如有 `beforeItemId` 则从该消息之前读取。远程宿主使用它读取快照和较早历史。
   重复的消息 ID 保留首次出现的位置，并读取最新的完整记录。
+- `session.restoreContext` — 按时间顺序分页读取模型和插件所需的完整消息。
+  首次发送 `{ id }`，随后将返回的 `nextCursor` 作为 `cursor` 传回，直至其为 null。
+  每页最多 32 条消息，目标大小为 8 MiB。较大的记录也会完整返回。
+  仅第一页返回最新的压缩检查点。写入转录本或宿主重启后，游标失效。
+  收到 `CONFLICT` 时，运行时丢弃已读取的页面并从头重试一次。
+  会话不存在时返回 `NOT_FOUND`。
 - `session.get`
 - `session.delete` 在移除会话行、转录本或附属数据之前，拒绝仍有运行中轮次的会话并返回 `CONFLICT`。
   检查与删除共用宿主 RPC 锁；空闲或未知会话仍返回原有的 `{ ok: boolean }` 结果。

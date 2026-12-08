@@ -2390,6 +2390,38 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "messages": messages, "hasMoreBefore": has_more_before }))
         }
+        "session.restoreContext" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let cursor = params
+                .get("cursor")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| rpc_err(1002, "invalid restore cursor", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            if sessions::session_summary(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .is_none()
+            {
+                return Err(rpc_err(1007, "session not found", "NOT_FOUND"));
+            }
+            let page = sessions::restore_context(&st.db, id, cursor.as_ref())
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .ok_or_else(|| rpc_err(1008, "context restore cursor is stale", "CONFLICT"))?;
+            let messages: Vec<_> = page
+                .messages
+                .into_iter()
+                .map(sessions::record_to_ui)
+                .collect();
+            Ok(json!({
+                "messages": messages,
+                "compaction": page.compaction,
+                "nextCursor": page.next_cursor,
+            }))
+        }
         "session.get" => {
             let id = params
                 .get("id")

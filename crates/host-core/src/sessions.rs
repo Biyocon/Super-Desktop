@@ -1430,9 +1430,19 @@ pub(crate) fn history_page(
     Ok((records.into_iter().map(record_to_ui).collect(), has_more))
 }
 
+/// Read model context in transcript order, with a checkpoint on the first page.
+pub(crate) fn restore_context(
+    db: &Database,
+    id: &str,
+    cursor: Option<&transcripts::RestoreCursor>,
+) -> Result<Option<transcripts::RestorePage>> {
+    let layout = load_session_layout(db, id, true)?;
+    transcripts::read_restore_page(db.data_dir(), id, &layout, cursor)
+}
+
 /// Load a session detail with an optional renderer-facing message window.
-/// The uncapped default is intentionally retained for the sidecar and for
-/// mutation paths that need the canonical transcript. Renderer callers should
+/// The uncapped default is retained for mutation paths that need the canonical
+/// transcript. Renderer callers should
 /// request a bounded tail and a display content limit.
 pub fn get_session_with_options(
     db: &Database,
@@ -4762,6 +4772,33 @@ mod tests {
         let (earlier, more) = history_page(&db, &session.id, Some("m1"), 1).unwrap();
         assert!(!more);
         assert_eq!(earlier[0].id, "m2");
+    }
+
+    #[test]
+    fn restore_cursor_rejects_a_rewrite_with_the_same_byte_length() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let path = transcripts::transcript_path(db.data_dir(), &session.id).unwrap();
+        let forward: Vec<_> = (0..33)
+            .map(|index| {
+                user_msg(
+                    &format!("forward-{index:02}"),
+                    "same",
+                    "2025-05-01T00:00:00Z",
+                )
+            })
+            .collect();
+        replace_messages(&db, &session.id, &forward).unwrap();
+        let forward_len = std::fs::metadata(&path).unwrap().len();
+        let page = restore_context(&db, &session.id, None).unwrap().unwrap();
+        assert_eq!(page.messages[0].id, "forward-00");
+        let cursor = page.next_cursor.unwrap();
+        let reversed: Vec<_> = forward.into_iter().rev().collect();
+        replace_messages(&db, &session.id, &reversed).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), forward_len);
+        assert!(restore_context(&db, &session.id, Some(&cursor))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

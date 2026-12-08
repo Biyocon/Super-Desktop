@@ -8,6 +8,7 @@ import {
   type BrowserState,
   type McpServerStatus,
   type ModelBinding,
+  type SessionSummary,
   type ShortcutPlatform,
   type ThinkingLevel,
   type UiMessage,
@@ -27,6 +28,7 @@ import {
 } from "../plugin-agent-complete";
 import {
   completeOneShot,
+  restoreSessionContext,
   type RuntimeProviderConfig,
 } from "@pi-desktop/agent-runtime";
 import { createFsConsentService } from "../plugin-fs-consent";
@@ -318,19 +320,19 @@ export function createPluginServices({
       }
     },
     getSessionContext: async (sessionId, stripToolName) => {
-      if (!getHost()) {
+      const host = getHost();
+      if (!host) {
         throw Object.assign(new Error("host unavailable"), { code: "UNSUPPORTED" });
       }
-      const detail = await getHost()!.call<{
-        session?: {
-          messages?: UiMessage[];
-          compaction?: import("@pi-desktop/shared").ContextCompactionRecord;
-          providerId?: string;
-          modelId?: string;
-          thinkingLevel?: string;
-        } | null;
-      }>("session.get", { id: sessionId });
-      return pluginSessionContextFromSession(sessionId, detail?.session, stripToolName);
+      const { session } = await host.call<{ session: SessionSummary | null }>(
+        "session.getMetadata",
+        { id: sessionId },
+      );
+      const context = session && {
+        ...session,
+        ...(await restoreSessionContext(host, sessionId)),
+      };
+      return pluginSessionContextFromSession(sessionId, context, stripToolName);
     },
     session: {
       list: (pluginId, input) => callPluginSessionHost("plugin.session.list", pluginId, input),
@@ -354,7 +356,8 @@ export function createPluginServices({
         callPluginSessionHost("plugin.usage.listTurns", pluginId, input),
     },
     complete: async (input): Promise<PluginCompleteResult> => {
-      if (!getHost()) {
+      const host = getHost();
+      if (!host) {
         throw Object.assign(new Error("host unavailable"), { code: "UNSUPPORTED" });
       }
       const parsed = parsePluginModelKey(input.modelKey);
@@ -364,11 +367,14 @@ export function createPluginServices({
         });
       }
       const thinkingLevel = asPluginThinkingLevel(input.thinkingLevel);
-      const settings = await getHost()!.call<any>("settings.get");
+      const settings = await host.call<AppSettings>("settings.get");
       const launchSessionId = input.sessionId || `plugin-complete:${crypto.randomUUID()}`;
       const session = input.sessionId
-        ? (await getHost()!.call<{ session?: any }>("session.get", { id: input.sessionId })).session
-        : {};
+        ? (await host.call<{ session: SessionSummary | null }>(
+            "session.getMetadata",
+            { id: input.sessionId },
+          )).session
+        : null;
       const launch = await resolveAgentRuntimeLaunch(launchSessionId, session ?? {}, settings, {
         mode: "agent",
         providerId: parsed.providerId,
@@ -381,10 +387,10 @@ export function createPluginServices({
           ? { resolveAuth: () => vendorOAuth.resolveAuth(launch.providerId) }
           : {}),
       } as RuntimeProviderConfig;
-      const sessionContext = input.includeSessionContext
+      const sessionContext = input.includeSessionContext && input.sessionId && session
         ? pluginSessionContextFromSession(
-            String(input.sessionId ?? ""),
-            session,
+            input.sessionId,
+            { ...session, ...(await restoreSessionContext(host, input.sessionId)) },
             input.stripToolName,
           )
         : undefined;

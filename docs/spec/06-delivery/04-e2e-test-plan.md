@@ -12804,6 +12804,15 @@ are withdrawn with ADR 0165.
   the validation report; existing ledger coverage runs separately through
   `pnpm test:e2e:collaboration`.
 
+#### E2E-SESSION-context-restore
+
+- **Steps**: Reopen a 70-message conversation after a Host restart. Then recreate
+  the session runtime and append a checkpoint between two restore pages.
+- **Expected**: The model receives ordered history and one copy of the current
+  prompt. On a stale cursor, the runtime retries with the new summary and tail.
+- **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
+  with a loopback provider.
+
 #### E2E-SESSION-hover-card-model-and-links: Session hover cards expose readable model and creation navigation
 
 - **Preconditions**: The app has one collaboration-created session, one

@@ -9,6 +9,7 @@ import { ParentHostProxy } from "./parent-host-proxy.js";
 import { conductorRpc } from "./conductor/rpc.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
 import { hydrateAttachmentHistory } from "./attachment-history.js";
+import { restoreSessionContext } from "./session-context-restore.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
@@ -39,13 +40,11 @@ import type {
   AgentEventEnvelope,
   AskToolResolution,
   SubagentDefinition,
-  ContextCompactionRecord,
   ContextCompactionSettings,
   CommandShellOption,
   Mode,
   PlanExecution,
   SessionThinkingLevel,
-  UiMessage,
 } from "@pi-desktop/shared";
 
 type RuntimeMap = Map<string, DesktopAgentRuntime>;
@@ -246,26 +245,13 @@ async function runtimeFor(
     return reusable;
   }
 
-  let history: UiMessage[] = [];
-  let compaction: ContextCompactionRecord | undefined;
-  try {
-    const detail = await hostProxy.call<{
-      session?: {
-        messages?: UiMessage[];
-        compaction?: ContextCompactionRecord;
-      } | null;
-    }>("session.get", { id: sessionId });
-    const supportsVision = visionFromModelConfig(params.provider.modelConfig);
-    history = await hydrateAttachmentHistory(detail?.session?.messages ?? [], {
-      scratchDir: params.scratchDir,
-      projectPath: params.projectPath,
-      attachmentsDir: params.attachmentsDir,
-      supportsVision,
-    });
-    compaction = detail?.session?.compaction;
-  } catch {
-    // History restore is best-effort; a prompt can still start cleanly.
-  }
+  const { messages, compaction } = await restoreSessionContext(hostProxy, sessionId);
+  let history = await hydrateAttachmentHistory(messages, {
+    scratchDir: params.scratchDir,
+    projectPath: params.projectPath,
+    attachmentsDir: params.attachmentsDir,
+    supportsVision: visionFromModelConfig(params.provider.modelConfig),
+  });
   if (currentPrompt !== undefined) {
     const last = history.at(-1);
     if (

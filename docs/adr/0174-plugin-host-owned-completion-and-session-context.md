@@ -48,7 +48,10 @@ hands a secret to the renderer.
    An in-flight call of the plugin's own tool is stripped from the tail.
    Compaction summaries replace pre-checkpoint history. Tool results are
    truncated. The payload is capped. Audit logs record plugin id, model key,
-   sizes, and usage — never transcript text.
+   sizes, and usage — never transcript text. Electron main reads the source
+   transcript through [session.restoreContext](/spec/03-runtime/06-host-rpc-protocol)
+   to assemble a consistent projection. A completion that omits session context
+   reads only session metadata for launch configuration.
 
 4. **Rate and size brakes.** Eight `agent.complete` calls per plugin per
    rolling 60s. System prompt ≤ 32 KiB. Combined messages ≤ 200k characters.
