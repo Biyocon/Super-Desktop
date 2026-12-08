@@ -384,7 +384,7 @@ export const useAppStore = create<AppState>((set, get) => {
         healthOk: health.ok,
         settings,
         sessions: hydratedSessions,
-        runningSessions: bootstrapRunningSessions(get().runningSessions, sessions.activeTurnIds),
+        runningSessions: bootstrapRunningSessions(get().runningSessions, sessions.activeTurnIds, hydratedSessions),
         providers: providers.providers,
         providerModels: cachedProviderModels,
         workspace: currentWorkspace,

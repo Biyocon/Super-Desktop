@@ -5,6 +5,7 @@ import { I18nextProvider } from "react-i18next";
 import { Composer } from "../../apps/desktop/src/components/Composer";
 import { useAppStore } from "../../apps/desktop/src/stores/app-store";
 import { api } from "../../apps/desktop/src/lib/api";
+import { bootstrapRunningSessions } from "../../apps/desktop/src/lib/bootstrap-running-sessions";
 import { writeComposerDraft, deleteComposerDraft } from "../../apps/desktop/src/lib/composer-draft-cache";
 import type { ComposerDraftSnapshot } from "../../apps/desktop/src/lib/composer-smart-stop";
 
@@ -259,6 +260,37 @@ export async function verifyComposerSubmission(imagePath: string, i18n: i18n) {
       api.compact = originalCompact;
       api.composerCommands = originalCommands;
       deleteComposerDraft("other-draft-session");
+    }
+    const originalAbort = api.abort;
+    const originalGetSession = api.getSession;
+    const stopCalls: string[] = [];
+    api.abort = async (id) => {
+      stopCalls.push(id);
+      return { ok: true };
+    };
+    api.getSession = async () => ({ session: null });
+    try {
+      prefill("Saved native draft", []);
+      await painted();
+      const sessions = useAppStore.getState().sessions.map((session) => ({
+        ...session,
+        capabilities: { canPrompt: false, canStop: true, canRefresh: true },
+      }));
+      const runningSessions = bootstrapRunningSessions({}, undefined, sessions);
+      flushSync(() => useAppStore.setState({
+        sessions, runningSessions, isRunning: runningSessions[sessionId] === true,
+      }));
+      const stop = host.querySelector<HTMLButtonElement>(".stop-btn");
+      assert(stop, "a restored native turn must show Stop even with a saved draft");
+      stop!.click();
+      await painted();
+      assert(stopCalls.length === 1 && stopCalls[0] === sessionId,
+        "Stop must target the restored native session");
+      assert(!host.querySelector(".stop-btn"), "acknowledged Stop must clear the running state");
+      assert(editor().textContent === "Saved native draft", "native Stop must preserve the draft");
+    } finally {
+      api.abort = originalAbort;
+      api.getSession = originalGetSession;
     }
   } finally {
     flushSync(() => root.unmount());

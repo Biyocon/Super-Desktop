@@ -2291,6 +2291,10 @@ compatibility. `session/get`, `session/open`, `session/fork`, `agent/prompt`,
 `agent/stop`, and `agent/abort` route opaque `native-pi:` ids to the Node
 sidecar. Native file paths never enter renderer payloads.
 
+On renderer reload, a native summary with `capabilities.canStop: true`
+restores the running state. Stop remains available while a saved draft is
+present. A terminal event received during bootstrap takes precedence.
+
 Native rename/delete/move/revision/configuration/scratch/Plan/Goal/queue/
 collaboration operations return an explicit unsupported/invalid-argument error.
 `session/fork` for a native id returns `{ session: SessionDetail }` for one new
