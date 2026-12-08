@@ -357,6 +357,17 @@ try {
   assert.equal(parentProjection.omittedPrefix, true);
   assert.deepEqual(archivedCalls.slice(1).map((call) => call.scope.parentToolCallIds), [["old-task"], ["old-task"]]);
   assert.ok(archivedCalls[2].cursor.position > 32, "the cursor progresses past unrelated rows");
+  const durable = { id: oldRows[0].id, parentToolCallId: "old-task", agentName: "explorer" };
+  const confirmation = await archiveHost.call("session.confirmDelegationRows", {
+    id: reopened,
+    rows: [
+      durable,
+      { ...durable, parentToolCallId: "another-task" },
+      { ...durable, agentName: "reviewer" },
+      { ...durable, id: "not-persisted" },
+    ],
+  });
+  assert.deepEqual(confirmation.persistedIds, [durable.id]);
   const validContinuation = await archiveHost.call("session.restoreContext", archivedCalls[2]);
   assert.equal(validContinuation.messages.at(-1)?.content, lastReport);
   await assert.rejects(archiveHost.call("session.restoreContext", {

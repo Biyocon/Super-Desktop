@@ -12829,6 +12829,16 @@ are withdrawn with ADR 0165.
 - **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
   with a loopback provider.
 
+#### E2E-SESSION-live-compaction
+
+- **Steps**: Open a long conversation, request manual compaction through the
+  sidecar using a loopback provider, and send a new prompt in the same runtime.
+- **Expected**: The next prompt uses the persisted summary, with the older
+  conversation intact in storage. Runtime tests verify that a failed write
+  releases no entries and that a confirmed delegate row replays in its
+  original position after an unconfirmed row.
+- **Command**: `pnpm test:e2e:session-completion`.
+
 #### E2E-SESSION-idle-runtime
 
 - **Steps**: Open another chat, pin the visible session, and run a test sweep

@@ -386,6 +386,10 @@ to later refresh and inference; the vendor picker does not collect them.
   (D327). Promotes leftover checkpoints whose final row never landed,
   including `completed` turns as `complete`. Boot recovery skips completed
   leftovers so the outbox can append first. Returns `{ ok, count }`.
+- `session.confirmDelegationRows` — checks `{ id, rows }` against the
+  canonical history index. Each row reference carries `id`,
+  `parentToolCallId`, and `agentName`. Returns `{ persistedIds }` for exact
+  matches in the session so the sidecar can release their in-memory bodies.
 - `session.appendCompaction` — sidecar-only append of the newest typed
   model-context checkpoint. It requires non-empty checkpoint/summary/boundary
   ids and non-negative `tokensBefore`; it does not insert a message/search row

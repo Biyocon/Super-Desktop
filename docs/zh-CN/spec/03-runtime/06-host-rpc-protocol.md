@@ -280,6 +280,9 @@ type ToolBudgetHealth = {
 - `session.recoverInflightMessages` — 仅供 Electron 主进程在 outbox 排空后调用的扫描
   （D327）。把最终行从未落盘的残留检查点提升写入转录，回合已 `completed` 的提升为
   `complete`。启动恢复会跳过已完成回合，以便 outbox 先追加。返回 `{ ok, count }`。
+- `session.confirmDelegationRows` — 通过转录本索引核对 `{ id, rows }`。
+  每项包含 `id`、`parentToolCallId` 和 `agentName`。
+  返回会话内完全匹配的 `{ persistedIds }`，供 sidecar 释放内存中的记录内容。
 - `session.appendCompaction` — 仅附加最新类型的 sidecar
   模型上下文检查点。它需要非空 checkpoint/summary/boundary
 ids 和非负 `tokensBefore`；它不会插入 message/search 行

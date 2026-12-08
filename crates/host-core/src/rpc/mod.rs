@@ -2390,6 +2390,21 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "messages": messages, "hasMoreBefore": has_more_before }))
         }
+        "session.confirmDelegationRows" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let rows = serde_json::from_value(params.get("rows").cloned().unwrap_or(Value::Null))
+                .map_err(|_| {
+                rpc_err(1002, "invalid delegation row references", "INVALID_PARAMS")
+            })?;
+            let st = state.lock().await;
+            let ids = sessions::confirm_delegation_rows(&st.db, id, rows)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "persistedIds": ids }))
+        }
         "session.restoreContext" => {
             let id = params
                 .get("id")

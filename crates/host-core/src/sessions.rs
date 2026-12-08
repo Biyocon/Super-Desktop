@@ -1430,6 +1430,16 @@ pub(crate) fn history_page(
     Ok((records.into_iter().map(record_to_ui).collect(), has_more))
 }
 
+/// Match delegation rows against the current session transcript.
+pub(crate) fn confirm_delegation_rows(
+    db: &Database,
+    id: &str,
+    rows: Vec<transcripts::DelegationRowReference>,
+) -> Result<Vec<String>> {
+    let layout = load_session_layout(db, id, true)?;
+    Ok(transcripts::confirmed_delegation_ids(&layout, rows))
+}
+
 /// Project the fields needed to identify an archived Task chain.
 pub(crate) fn archived_task_index(record: MessageRecord) -> UiMessage {
     let mut message = record_to_ui(record);

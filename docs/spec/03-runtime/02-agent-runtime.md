@@ -437,6 +437,12 @@ without persisting anything or changing the active checkpoint; installation
 re-estimates, appends through host-core, updates the active checkpoint, and
 emits `compaction_end`. The blocking path composes the two back to back.
 
+After the Host records a checkpoint, the running runtime releases the
+compacted model entries and keeps their IDs to ignore retried events. It
+also releases delegate bodies whose row IDs, Task IDs, and agent names the
+Host confirms. Their positions remain available for ordered replay on
+resume. Unconfirmed rows stay in memory while the outbox catches up.
+
 **What survives a checkpoint.** A successful checkpoint leaves the model context
 as the summary plus, at most, one **user** message; assistant and tool messages
 are dropped from model context and remain in the visible transcript. pi's

@@ -146,6 +146,14 @@ export class DelegationChainRegistry {
     });
   }
 
+  markArchivedReadsPending(toolCallIds: ReadonlySet<string>): void {
+    for (const [id, chain] of this.chains) {
+      if (chain.toolCallIds.some((callId) => toolCallIds.has(callId))) {
+        this.chains.set(id, { ...chain, archivedReadsPending: true });
+      }
+    }
+  }
+
   restoreReadBudget(
     delegateSessionId: string,
     files: string[],

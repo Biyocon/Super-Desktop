@@ -196,6 +196,7 @@ pub struct TranscriptLayout {
 struct IndexedMessage {
     offset: u64,
     parent_tool_call_id: Option<String>,
+    agent_name: Option<String>,
     resets_tool_carrier: bool,
     is_task: bool,
 }
@@ -204,11 +205,22 @@ impl IndexedMessage {
     fn from_record<Metadata>(
         record: &MessageRecord<IgnoredAny, Metadata>,
         offset: u64,
-        parent_tool_call_id: Option<String>,
+        meta: Option<&IndexedMetadata>,
     ) -> Self {
+        let parent_tool_call_id = meta
+            .and_then(|meta| meta.parent_tool_call_id.as_ref())
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let agent_name = parent_tool_call_id
+            .as_ref()
+            .and_then(|_| meta?.agent_name.as_ref())
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Self {
             offset,
             parent_tool_call_id,
+            agent_name,
             resets_tool_carrier: matches!(record.role.as_str(), "user" | "assistant"),
             is_task: record.role == "tool" && record.tool_name.as_deref() == Some("Task"),
         }
@@ -219,6 +231,7 @@ impl IndexedMessage {
 #[serde(rename_all = "camelCase")]
 struct IndexedMetadata {
     parent_tool_call_id: Option<Value>,
+    agent_name: Option<Value>,
 }
 
 /// Message IDs keep their first position but read the latest complete record.
@@ -504,14 +517,8 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
                         MessageRecord<IgnoredAny, IndexedMetadata>,
                     >(&line)
                     .map(|record| {
-                        let parent_tool_call_id = record
-                            .meta
-                            .as_ref()
-                            .and_then(|meta| meta.parent_tool_call_id.as_ref())
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .map(str::to_owned);
-                        let row = IndexedMessage::from_record(&record, offset, parent_tool_call_id);
+                        let row =
+                            IndexedMessage::from_record(&record, offset, record.meta.as_ref());
                         (record.id, row)
                     })
                     .or_else(|_| {
@@ -538,6 +545,33 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
     }
     layout.file_len = offset;
     Ok(layout)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DelegationRowReference {
+    id: String,
+    parent_tool_call_id: String,
+    agent_name: String,
+}
+
+/// Confirm rows in the canonical transcript without decoding their bodies.
+pub(crate) fn confirmed_delegation_ids(
+    layout: &TranscriptLayout,
+    rows: Vec<DelegationRowReference>,
+) -> Vec<String> {
+    let Some(history) = &layout.history else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            let position = history.positions.get(&row.id)?;
+            let indexed = &history.messages[*position];
+            (indexed.parent_tool_call_id.as_deref() == Some(row.parent_tool_call_id.as_str())
+                && indexed.agent_name.as_deref() == Some(row.agent_name.as_str()))
+            .then_some(row.id)
+        })
+        .collect()
 }
 
 /// Read a page of distinct messages before a stable message ID.

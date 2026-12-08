@@ -325,6 +325,31 @@ try {
   const storedToolTranscript = (await host.call("session.get", { id: toolBoundary })).session.messages;
   assert.deepEqual(storedToolTranscript.map(({ id }) => id), allToolRows.map(({ id }) => id));
   console.log("PASS E2E-SESSION-context-restore: scope keeps the tool carrier and preserves the stored transcript");
+
+  const live = await createSession("Compact a running runtime");
+  const liveHistory = history.map(({ role, content }) => uiMessage(role, content));
+  await host.call("session.replaceMessages", { sessionId: live, messages: liveHistory });
+  await runTurn(live, "Start a turn before live compaction");
+  const liveRuntime = (await rpc("agent.testRuntimeIdentity", { sessionId: live })).runtimeId;
+  const beforeCompaction = (await host.call("session.get", { id: live })).session.messages;
+  const restoreCount = restoreCalls.length;
+  responseText = "Live compaction checkpoint summary";
+  await rpc("agent.compact", {
+    sessionId: live, mode: "agent", provider, thinkingLevel: "off", projectPath: process.cwd(),
+    commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
+  });
+  const compacted = (await host.call("session.get", { id: live })).session;
+  assert.match(compacted.compaction.summary, /Live compaction checkpoint summary/);
+  assert.deepEqual(compacted.messages, beforeCompaction);
+  responseText = "Live runtime continued";
+  await runTurn(live, "Continue after live compaction");
+  const livePayload = JSON.stringify(requests.at(-1).messages);
+  assert.match(livePayload, /Live compaction checkpoint summary/);
+  assert.doesNotMatch(livePayload, /restore-fixture-000/);
+  assert.equal(restoreCalls.length, restoreCount, "the running runtime keeps its new checkpoint in memory");
+  assert.equal((await rpc("agent.testRuntimeIdentity", { sessionId: live })).runtimeId, liveRuntime);
+  console.log("PASS E2E-SESSION-live-compaction: the same runtime continues from its persisted summary with the transcript intact");
+
 } finally {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   lines?.close();

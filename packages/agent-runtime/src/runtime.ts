@@ -1614,10 +1614,10 @@ export class DesktopAgentRuntime {
   private delegations = new Map<string, DelegationRecord>();
   /** Resumable chains rebuilt from the transcript and updated as Task settles. */
   private readonly delegationChains = new DelegationChainRegistry();
-  /** Transcript rows used to rebuild a resumed delegate's context (ADR 0279):
-   * the seed history at launch plus every row this session's delegates emit. */
-  private readonly transcriptHistory: UiMessage[];
+  /** Task metadata and the delegate bodies currently needed for resume. */
+  private transcriptHistory: UiMessage[];
   private readonly archivedDelegationLoads = new Map<string, Promise<void>>();
+  private readonly releasedDelegationRowIds = new Set<string>();
   /** Row ids already in `transcriptHistory` from live delegate events, so a
    * retried stream appends once. */
   private readonly appendedDelegationRowIds = new Set<string>();
@@ -1759,7 +1759,9 @@ export class DesktopAgentRuntime {
   private terminatingToolCalls = new Set<string>();
   private fullEntries: MessageEntry[];
   private activeCompaction?: ContextCompactionRecord;
-  private readonly leadingCheckpoint?: { id: string; prompt?: UserMessage };
+  /** Compact identities prevent retried runtime events replaying old rows. */
+  private readonly compactedEntryIds = new Set<string>();
+  private leadingCheckpoint?: { id: string; throughMessageId: string; prompt?: UserMessage };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
   private pendingUserMessageId?: string;
@@ -1833,12 +1835,25 @@ export class DesktopAgentRuntime {
     const runtimeApiKey = providerRequestKey(this.provider);
 
     const history = opts.history ?? [];
-    this.transcriptHistory = [...(opts.archivedTasks ?? []), ...history];
+    this.transcriptHistory = [...(opts.archivedTasks ?? [])];
+    for (const row of history) {
+      if (row.parentToolCallId) {
+        this.transcriptHistory.push(row);
+      } else if (row.role === "tool" && row.toolName === SUBAGENT_TOOL_NAME) {
+        const details = isRecord(row.toolResult) ? row.toolResult.details : undefined;
+        this.transcriptHistory.push({
+          id: row.id, role: "tool", content: "", createdAt: row.createdAt, status: row.status,
+          toolName: row.toolName, toolCallId: row.toolCallId, toolArgs: row.toolArgs,
+          toolStatus: row.toolStatus, toolResult: { details },
+        });
+      }
+    }
     this.activeCompaction = opts.compaction;
     if (opts.checkpointPrompt && opts.compaction) {
       const entry = this.historyToEntries([opts.checkpointPrompt])[0];
       this.leadingCheckpoint = {
         id: opts.compaction.id,
+        throughMessageId: opts.compaction.throughMessageId,
         prompt: entry?.message.role === "user" ? entry.message : undefined,
       };
     }
@@ -2889,13 +2904,17 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     );
   }
 
+  private lastModelEntryId(): string | undefined {
+    return this.fullEntries.at(-1)?.id ?? this.leadingCheckpoint?.throughMessageId;
+  }
+
   private appendLiveEntry(id: string, message: AgentMessage): void {
-    if (!id || this.fullEntries.some((entry) => entry.id === id)) return;
+    if (!id || this.compactedEntryIds.has(id) || this.fullEntries.some((entry) => entry.id === id)) return;
     this.fullEntries.push({
       type: "message",
       id,
       seq: this.fullEntries.length,
-      parentId: this.fullEntries.at(-1)?.id ?? null,
+      parentId: this.fullEntries.at(-1)?.id ?? this.leadingCheckpoint?.id ?? null,
       timestamp: timestampMs(message.timestamp),
       message,
     });
@@ -4044,8 +4063,16 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         if (this.disposed || this.runCancelled || this.turnHadError || epoch !== this.turnEpoch) {
           throw new Error("The parent turn ended before the delegation history was restored.");
         }
-        const existing = new Set(this.transcriptHistory.map((row) => row.id));
-        const archived = selectChainRows(messages, chain).filter((row) => !existing.has(row.id));
+        const chainCalls = new Set(chain.toolCallIds);
+        const archivedById = new Map(selectChainRows(messages, chain).map((row) => [row.id, row]));
+        this.transcriptHistory = this.transcriptHistory.flatMap((row) => {
+          const restored = archivedById.get(row.id);
+          archivedById.delete(row.id);
+          if (!row.parentToolCallId || !chainCalls.has(row.parentToolCallId) ||
+            row.agentName !== chain.agentName || !this.releasedDelegationRowIds.delete(row.id)) return [row];
+          return restored ? [restored] : [];
+        });
+        const archived = [...archivedById.values()];
         for (let end = archived.length; end > 0;) {
           const start = Math.max(0, end - 1024);
           this.transcriptHistory.unshift(...archived.slice(start, end));
@@ -4720,7 +4747,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     const call = this.delegateToolCalls.get(event.toolCallId);
     const ts = new Date(envelope.ts ?? Date.now()).toISOString();
     return {
-      id: `delegate-tool-${event.toolCallId}`,
+      id: event.toolCallId,
       role: "tool",
       content: "",
       createdAt: ts,
@@ -6135,7 +6162,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       retentionMode === "active_turn" && latestUser ? [latestUser] : [];
     return {
       ...preparation,
-      firstKeptEntryId: this.fullEntries.at(-1)?.id,
+      firstKeptEntryId: this.lastModelEntryId(),
       messagesToSummarize,
       turnPrefixMessages: [],
       isSplitTurn: false,
@@ -6657,6 +6684,65 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     });
   }
 
+  private releaseCompactedEntries(checkpoint: ContextCompactionRecord): void {
+    const boundary = this.fullEntries.findIndex((entry) => entry.id === checkpoint.throughMessageId);
+    if (boundary < 0 && this.leadingCheckpoint?.throughMessageId !== checkpoint.throughMessageId) return;
+    for (let index = 0; index <= boundary; index++) {
+      this.compactedEntryIds.add(this.fullEntries[index].id);
+    }
+    this.fullEntries = this.fullEntries.slice(boundary + 1).map((entry, seq) => ({
+      ...entry,
+      seq,
+      parentId: seq === 0 ? checkpoint.id : entry.parentId,
+    }));
+    this.leadingCheckpoint = { id: checkpoint.id, throughMessageId: checkpoint.throughMessageId };
+  }
+
+  private async releaseConfirmedDelegationRows(): Promise<void> {
+    if (this.archivedDelegationLoads.size > 0) return;
+    const candidates = this.transcriptHistory.filter(
+      (row) => row.parentToolCallId && row.agentName && !this.releasedDelegationRowIds.has(row.id),
+    );
+    if (candidates.length === 0) return;
+
+    // Confirmation is best effort. A slow or unavailable host must not hold
+    // up the newly persisted checkpoint or discard rows queued by the outbox.
+    const deadline = Date.now() + 2_000;
+    const confirmed = new Set<UiMessage>();
+    for (let offset = 0; offset < candidates.length; offset += 256) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || this.disposed) break;
+      const batch = candidates.slice(offset, offset + 256);
+      const response = await this.host.call<{ persistedIds: string[] }>(
+        "session.confirmDelegationRows",
+        {
+          id: this.sessionId,
+          rows: batch.map(({ id, parentToolCallId, agentName }) => ({ id, parentToolCallId, agentName })),
+        },
+        remaining,
+      ).catch(() => undefined);
+      if (!response?.persistedIds) break;
+      const ids = new Set(response.persistedIds);
+      for (const row of batch) {
+        if (ids.has(row.id)) confirmed.add(row);
+      }
+    }
+
+    if (this.disposed || this.archivedDelegationLoads.size > 0 || confirmed.size === 0) return;
+    const parentToolCallIds = new Set<string>();
+    this.transcriptHistory = this.transcriptHistory.map((row) => {
+      if (!row.parentToolCallId || !confirmed.has(row)) return row;
+      parentToolCallIds.add(row.parentToolCallId);
+      this.releasedDelegationRowIds.add(row.id);
+      // Keep the row's position when the outbox still owns an earlier row.
+      return {
+        id: row.id, role: row.role, status: row.status, content: "",
+        createdAt: row.createdAt, parentToolCallId: row.parentToolCallId, agentName: row.agentName,
+      };
+    });
+    this.delegationChains.markArchivedReadsPending(parentToolCallIds);
+  }
+
   private async persistCheckpoint(
     checkpoint: ContextCompactionRecord,
     reason: ContextCompactionReason,
@@ -6685,6 +6771,8 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     }
 
     this.activeCompaction = checkpoint;
+    this.releaseCompactedEntries(checkpoint);
+    await this.releaseConfirmedDelegationRows();
     // A new window means both reminders are available again, matching Codex
     // resetting its `claim_*` flags when the context window turns over.
     this.contextReminderClaimed = false;
@@ -6768,7 +6856,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       this.emitCompactionFailure(reason, undefined, failureMessage);
       return false;
     }
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       this.emitCompactionFailure(
         reason,
@@ -6969,7 +7057,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       };
     }
 
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       return {
         ok: false,
@@ -7013,7 +7101,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     budget: ContextBudget,
     preparation: ShapedPreparation,
   ): CheckpointBuild {
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       return {
         ok: false,
