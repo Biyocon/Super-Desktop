@@ -30,6 +30,15 @@ crates/host-core (tool execution + permissions)
 - bind tool bridge
 - subscribe/normalize pi events
 
+The sidecar checks once a minute for session runtimes that have been idle for
+30 minutes. It retains the viewed Desktop session, trusted extension runtimes,
+plans awaiting approval, and sessions with work in flight. Desktop main
+sends the viewed session as `foregroundSessionId` in `sidecar.configure` on
+startup and when the view changes. Pass null to clear the pin. A released
+runtime reconstructs model context from saved history and its latest
+compaction checkpoint on the next prompt. The sidecar keeps its existing
+provider state across the release.
+
 ### 3.2 AgentHostFacade (Electron main)
 - session routing
 - process supervision

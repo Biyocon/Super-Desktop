@@ -33,6 +33,12 @@ crates/host-core (tool execution + permissions)
 - 绑定工具桥
 - subscribe/normalize pi 事件
 
+Sidecar 每分钟检查一次，释放空闲满 30 分钟的会话运行时。当前在桌面中查看的会话、
+受信任扩展的运行时、等待批准的计划及正在处理任务的会话会保留。桌面主进程启动时以及
+视图切换时，通过 `sidecar.configure` 发送 `foregroundSessionId`；发送 null 可取消固定。
+下一次提交提示时，已释放的运行时从保存的历史记录和最新压缩检查点恢复模型上下文。
+释放期间保留 sidecar 现有的提供方状态。
+
 ### 3. 2 AgentHostFacade (Electron 主)
 - 会话路由
 - 过程监督

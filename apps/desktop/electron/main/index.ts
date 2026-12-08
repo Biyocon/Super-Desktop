@@ -761,6 +761,7 @@ const sidecarRuntime = createSidecarRuntime({
   activeUserSkills,
   pluginActiveInProject,
   currentNetworkProxy,
+  getViewingSessionId: () => mainState.notificationViewingSessionId,
 });
 emitAgentEvent = sidecarRuntime.emitAgentEvent;
 const { startSidecar } = sidecarRuntime;

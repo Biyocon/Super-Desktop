@@ -55,6 +55,7 @@ export type SidecarRuntimeDependencies = {
   activeUserSkills: (projectPath: string | undefined) => Promise<any[]>;
   pluginActiveInProject: (pluginId: string, projectPath: string | null | undefined) => boolean;
   currentNetworkProxy: () => any;
+  getViewingSessionId: () => string | null;
 };
 
 export function createSidecarRuntime({
@@ -85,6 +86,7 @@ export function createSidecarRuntime({
   activeUserSkills,
   pluginActiveInProject,
   currentNetworkProxy,
+  getViewingSessionId,
 }: SidecarRuntimeDependencies): {
   emitAgentEvent: (envelope: AgentEventEnvelope) => void;
   wireSidecar: (sidecar: AgentSidecar) => void;
@@ -611,6 +613,7 @@ export function createSidecarRuntime({
     hostBinary: runtimeState.host?.binaryPath,
     dataDir,
     networkProxy: currentNetworkProxy(),
+    foregroundSessionId: getViewingSessionId(),
   });
   logger.app("runtime", "info", "agent sidecar configured");
   };

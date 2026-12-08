@@ -10,6 +10,7 @@ import { conductorRpc } from "./conductor/rpc.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
 import { hydrateAttachmentHistory } from "./attachment-history.js";
 import { restoreSessionContext } from "./session-context-restore.js";
+import { IDLE_RUNTIME_SWEEP_MS, IdleRuntimes } from "./idle-runtimes.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
@@ -50,6 +51,12 @@ import type {
 type RuntimeMap = Map<string, DesktopAgentRuntime>;
 
 const runtimes: RuntimeMap = new Map();
+const extensionRuntimes = new WeakSet<DesktopAgentRuntime>();
+let foregroundSessionId: string | undefined;
+const idleRuntimes = new IdleRuntimes(runtimes, (sessionId, runtime) =>
+  sessionId === foregroundSessionId || extensionRuntimes.has(runtime),
+);
+setInterval(() => void idleRuntimes.release(), IDLE_RUNTIME_SWEEP_MS).unref();
 const hostProxy = new ParentHostProxy();
 const testRuntimeIds = new WeakMap<DesktopAgentRuntime, string>();
 const conductor = conductorRpc({
@@ -292,6 +299,7 @@ async function runtimeFor(
     onEvent: (envelope: AgentEventEnvelope) => notify("agent.event", envelope),
   });
   runtimes.set(sessionId, runtime);
+  if (trustedExtensions.length > 0 || provider.extensionAgentKey) extensionRuntimes.add(runtime);
   // Load failures are diagnostics, never a failed prompt (spec 16 §4.4).
   await runtime.loadTrustedExtensions().catch(() => undefined);
   if (provider.extensionAgentKey) {
@@ -352,6 +360,11 @@ async function handle(method: string, params: any): Promise<unknown> {
       if (params && typeof params === "object" && "networkProxy" in params) {
         applyNodeNetworkProxy(normalizeNetworkProxy(params.networkProxy));
       }
+      if (params && typeof params === "object" && "foregroundSessionId" in params) {
+        foregroundSessionId = typeof params.foregroundSessionId === "string"
+          ? params.foregroundSessionId
+          : undefined;
+      }
       return { ok: true, mode: "host-proxy" };
     }
     case "sidecar.health":
@@ -381,6 +394,14 @@ async function handle(method: string, params: any): Promise<unknown> {
     case "agent.testRuntimeIdentity": {
       return testRuntimeIdentity(String(params.sessionId ?? ""));
     }
+    case "agent.testReleaseIdleRuntimes": {
+      if (process.env.PI_DESKTOP_PLAN_UI_PROBE !== "1") {
+        throw Object.assign(new Error("test runtime release RPC is unavailable"), {
+          rpcCode: -32601,
+        });
+      }
+      return { released: await idleRuntimes.release(0) };
+    }
     case "agent.prompt": {
       const sessionId = String(params.sessionId);
       const content = String(params.content ?? "");
@@ -397,7 +418,7 @@ async function handle(method: string, params: any): Promise<unknown> {
       const attachments = Array.isArray(params.attachments)
         ? (params.attachments as RuntimePromptAttachment[])
         : undefined;
-      const runtime = await runtimeFor(params, content);
+      const runtime = await idleRuntimes.during(sessionId, () => runtimeFor(params, content));
       const userMessageId =
         typeof params.userMessageId === "string" && params.userMessageId
           ? params.userMessageId
@@ -418,7 +439,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         attachments,
         ...(params.sessionMessage ? { sessionMessage: params.sessionMessage as SessionMessageOrigin } : {}),
       };
-      void runtime.prompt(prompt, userMessageId, turnId).catch((err) => {
+      void idleRuntimes.during(sessionId, () => runtime.prompt(prompt, userMessageId, turnId)).catch((err) => {
         // Rejected-prompt path (pre-flight/transport failures). Streamed
         // provider errors surface via stopReason "error" and are classified
         // and emitted by the runtime itself.
@@ -457,13 +478,13 @@ async function handle(method: string, params: any): Promise<unknown> {
           errorCode: "PLAN_EXECUTION_NOT_FOUND",
         });
       }
-      const runtime = await runtimeFor({
+      const runtime = await idleRuntimes.during(sessionId, () => runtimeFor({
         ...params,
         sessionId,
         mode: "agent",
         turnId,
-      });
-      void runtime.executeApprovedPlan(execution, turnId).catch((err) => {
+      }));
+      void idleRuntimes.during(sessionId, () => runtime.executeApprovedPlan(execution, turnId)).catch((err) => {
         notify("agent.event", {
           sessionId,
           turnId,
@@ -477,8 +498,10 @@ async function handle(method: string, params: any): Promise<unknown> {
       return { accepted: true, turnId };
     }
     case "agent.compact": {
-      const runtime = await runtimeFor(params);
-      await runtime.compactManually();
+      await idleRuntimes.during(String(params.sessionId), async () => {
+        const runtime = await runtimeFor(params);
+        await runtime.compactManually();
+      });
       return { accepted: true };
     }
     case "agent.abort": {
@@ -548,11 +571,13 @@ async function handle(method: string, params: any): Promise<unknown> {
         nativePiService().dispose(sessionId);
         return { ok: true };
       }
-      const runtime = runtimes.get(sessionId);
-      if (runtime) {
-        await runtime.dispose();
-        runtimes.delete(sessionId);
-      }
+      await idleRuntimes.during(sessionId, async () => {
+        const runtime = runtimes.get(sessionId);
+        if (runtime) {
+          await runtime.dispose();
+          if (runtimes.get(sessionId) === runtime) runtimes.delete(sessionId);
+        }
+      });
       return { ok: true };
     }
     default:

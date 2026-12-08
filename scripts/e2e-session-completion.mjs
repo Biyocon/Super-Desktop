@@ -23,11 +23,13 @@ const dataDir = mkdtempSync(join(tmpdir(), "pi-completion-e2e-"));
 const host = new Host(resolveHostBinary(), dataDir);
 const requests = [];
 let responseText = "";
+let beforeProviderReply;
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const payload = JSON.parse(body);
   requests.push(payload);
+  await beforeProviderReply?.();
   const base = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: payload.model };
   res.writeHead(200, { "content-type": "text/event-stream" });
   res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: responseText }, finish_reason: null }] })}\n\n`);
@@ -120,7 +122,10 @@ try {
     id: "fixture", name: "Fixture", modelId: "fixture", baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     apiKey: "", authKind: "none", apiStyle: "openai-chat", supportsReasoning: false, supportedThinkingLevels: ["off"],
   };
-  child = spawn(process.execPath, [fileURLToPath(new URL("../packages/agent-runtime/dist/sidecar.js", import.meta.url))], { stdio: ["pipe", "pipe", "pipe"] });
+  child = spawn(process.execPath, [fileURLToPath(new URL("../packages/agent-runtime/dist/sidecar.js", import.meta.url))], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, PI_DESKTOP_PLAN_UI_PROBE: "1" },
+  });
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   lines = createInterface({ input: child.stdout });
   lines.on("line", (line) => {
@@ -216,6 +221,39 @@ try {
   assert.equal(compactedPayload.split(retryPrompt).length - 1, 1);
   assert.deepEqual(restoreCalls.slice(firstRestoreCall).map(({ cursor }) => cursor?.position), [undefined, 32, undefined, 32, 64]);
   console.log("PASS E2E-SESSION-context-restore: retry after checkpoint write keeps the latest summary and tail");
+
+  await rpc("sidecar.configure", { foregroundSessionId: reopened });
+  const oldRuntime = (await rpc("agent.testRuntimeIdentity", { sessionId: reopened })).runtimeId;
+  const { released: firstRelease } = await rpc("agent.testReleaseIdleRuntimes");
+  assert.ok(firstRelease.includes(worker), "an unrelated idle runtime is released");
+  assert.ok(!firstRelease.includes(reopened), "the visible chat remains pinned");
+
+  const requestsBeforeBusy = requests.length;
+  let allowReply;
+  const blockedReply = new Promise((resolve) => { allowReply = resolve; });
+  beforeProviderReply = () => blockedReply;
+  const busyTurn = runTurn(worker, "Keep this turn running during the idle check");
+  void busyTurn.catch(() => {});
+  try {
+    await until(() => requests.length > requestsBeforeBusy);
+    await rpc("sidecar.configure", { foregroundSessionId: null });
+    const { released } = await rpc("agent.testReleaseIdleRuntimes");
+    assert.ok(released.includes(reopened), "the background chat is released");
+    assert.ok(!released.includes(worker), "a running turn is retained");
+  } finally {
+    beforeProviderReply = undefined;
+    allowReply();
+  }
+  await busyTurn;
+  await runTurn(reopened, "Continue after the runtime was released");
+  const resumedRuntime = (await rpc("agent.testRuntimeIdentity", { sessionId: reopened })).runtimeId;
+  assert.notEqual(resumedRuntime, oldRuntime, "the chat resumed in a rebuilt runtime");
+  const resumedPayload = JSON.stringify(requests.at(-1).messages);
+  assert.match(resumedPayload, /updated-checkpoint-summary/);
+  assert.match(resumedPayload, /restore-fixture-069/);
+  assert.match(resumedPayload, /Continue using the latest summary/);
+  assert.doesNotMatch(resumedPayload, /restore-fixture-000/);
+  console.log("PASS E2E-SESSION-idle-runtime: active and visible sessions stay resident, and a released session restores its summary and tail");
 } finally {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   lines?.close();

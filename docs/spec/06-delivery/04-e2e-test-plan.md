@@ -12813,6 +12813,17 @@ are withdrawn with ADR 0165.
 - **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
   with a loopback provider.
 
+#### E2E-SESSION-idle-runtime
+
+- **Steps**: Open another chat, pin the visible session, and run a test sweep
+  with no wait. Hold a live loopback response and run a second sweep. Send a
+  prompt to the released session.
+- **Expected**: The visible and running sessions stay resident. The released
+  session starts a different runtime and restores the current checkpoint
+  and recent messages.
+- **Command**: `pnpm test:e2e:session-completion`. Unit tests cover the
+  30-minute threshold, approval and extension pins, and concurrent disposal.
+
 #### E2E-SESSION-hover-card-model-and-links: Session hover cards expose readable model and creation navigation
 
 - **Preconditions**: The app has one collaboration-created session, one
