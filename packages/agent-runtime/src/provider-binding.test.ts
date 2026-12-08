@@ -3,6 +3,7 @@ import { DEEPSEEK_REASONING_REPLAY_PLACEHOLDER } from "@pi-desktop/shared";
 import type { ModelAuth } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/openai-completions";
 import { genericModelConfig, modelConfigWithBinding } from "./model-capabilities.js";
+import { convertToProviderMessages, usageToPi } from "./agent-messages.js";
 import type { ModelConfig } from "./thinking-level.js";
 import {
   adapterAcceptsCustomFetch,
@@ -578,6 +579,42 @@ describe("Mistral Chat Completions requests", () => {
       });
     }
   });
+});
+
+it("keeps live and restored tool arguments byte-identical in model requests", async () => {
+  const live = { path: "note.txt", ops: [{ value: "first", line: 1 }, { value: "second", line: 3 }] };
+  const restored = { ops: [{ line: 1, value: "first" }, { line: 3, value: "second" }], path: "note.txt" };
+  const requests: { messages: { tool_calls?: { function: { arguments: string } }[] }[] }[] = [];
+  const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return new Response(
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
+  const provider = { ...keyedProvider, modelId: "fixture" };
+  const model = buildProviderModel(provider);
+  for (const args of [live, restored]) {
+    const models = createProviderModels(provider, model);
+    await models.streamSimple(model, { messages: convertToProviderMessages([
+      { role: "user", content: "Edit note.txt", timestamp: 1 },
+      {
+        role: "assistant", api: model.api, provider: model.provider, model: model.id,
+        content: [{ type: "toolCall", id: "call_1", name: "Edit", arguments: args }],
+        usage: usageToPi(undefined), stopReason: "toolUse", timestamp: 2,
+      },
+      {
+        role: "toolResult", toolCallId: "call_1", toolName: "Edit",
+        content: [{ type: "text", text: "done" }], isError: false, timestamp: 3,
+      },
+      { role: "user", content: "Continue", timestamp: 4 },
+    ]) }, { fetch }).result();
+  }
+  const sentArgs = requests.map((request) =>
+    request.messages.find((message) => message.tool_calls)?.tool_calls?.[0]?.function.arguments);
+  expect(sentArgs).toEqual([JSON.stringify(restored), JSON.stringify(restored)]);
+  expect(Object.keys(live)).toEqual(["path", "ops"]);
+  expect(Object.keys(live.ops[0])).toEqual(["value", "line"]);
 });
 
 describe("explicit extended thinking levels", () => {

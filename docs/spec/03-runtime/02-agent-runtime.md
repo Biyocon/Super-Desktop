@@ -765,6 +765,9 @@ criterion-by-criterion report of what was met and the evidence observed.
   message that replays a claimed call while carrying a new one keeps its new
   call in place; no writer produces that partial replay, and the guard does not
   reorder messages to close the gap it leaves (D620).
+- Provider requests order JSON object keys in tool arguments consistently,
+  including objects inside arrays. Live calls and calls restored from history
+  serialize the same way. Array order and the stored arguments are preserved.
 - The agent loop owns its context array. `prepareNextTurn` hands pi a copy of
   the live state — for a delegate turn boundary too — exactly as pi's own
   `createContextSnapshot()` does for `prompt()` and `continue()`: pi's loop

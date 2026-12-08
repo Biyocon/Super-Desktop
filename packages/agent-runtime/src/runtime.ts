@@ -14,7 +14,6 @@ import {
   Agent,
   BACKGROUND_CONTEXT,
   compact,
-  convertToLlm,
   estimateContextTokens,
   estimateTokens,
   prepareCompaction,
@@ -119,6 +118,7 @@ import type { RuntimeHost } from "./host-client.js";
 import { classifyAgentError } from "./agent-errors.js";
 import {
   assistantContent,
+  convertToProviderMessages,
   isRecord,
   nowIso,
   timestampMs,
@@ -1995,7 +1995,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       // guaranteed for both a rebuilt context and one that grew in this process.
       convertToLlm: (messages) =>
         alignRetainedReasoningIdentity(
-          convertToLlm(this.dropDuplicateToolCalls(messages)),
+          convertToProviderMessages(this.dropDuplicateToolCalls(messages)),
           this.reasoningReplayIdentity(),
         ),
       prepareNextTurnWithContext: (context, signal) =>

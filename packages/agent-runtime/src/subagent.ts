@@ -22,7 +22,6 @@
 import { randomUUID } from "node:crypto";
 import {
   Agent,
-  convertToLlm,
   type AfterToolCallContext,
   type AfterToolCallResult,
   type AgentEvent,
@@ -50,6 +49,7 @@ import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import { withProviderFetchFailure } from "./provider-transport-recovery.js";
 import {
   assistantContent,
+  convertToProviderMessages,
   nowIso,
   usageFromPi,
 } from "./agent-messages.js";
@@ -257,7 +257,7 @@ export class SubagentRun {
       streamFn: binding.streamFn,
       getApiKey: binding.getApiKey,
       convertToLlm: (messages) =>
-        convertToLlm(this.dedupeToolCalls(messages)),
+        convertToProviderMessages(this.dedupeToolCalls(messages)),
       // The same turn-boundary context protection the session has (ADR 0299):
       // re-estimate at each boundary, compact before the next request, degrade
       // before failing. The budget derives from this run's resolved model.
