@@ -19,6 +19,7 @@ import {
 
 const root = repositoryRoot();
 const { appDir, electronBinary: electronBin } = resolveElectronBinary(root);
+const expectedAppName = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")).build.productName;
 
 if (!existsSync(join(appDir, "out/main/index.js"))) {
   console.error("desktop app not built. Run: pnpm --filter @pi-desktop/desktop build");
@@ -124,7 +125,7 @@ child.on("close", (code) => {
   if (
     code === 0 &&
     probe?.ok &&
-    probe.appName === "PI-Desktop" &&
+    probe.appName === expectedAppName &&
     probe.platform === process.platform &&
     (process.platform === "darwin" || probe.maximized === true) &&
     menuContractOk &&
