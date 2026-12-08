@@ -69,29 +69,27 @@ export function toRacpItem(message: UiMessage): RacpItemSummary {
   };
 }
 
-/** Session metadata and transcript pages straight from host `session.get`. */
+/** Read metadata and history separately so opening a remote chat stays paged. */
 export function createHostSessionPort(getHost: () => HostRpc | null): SessionPort {
-  async function fetchSession(sessionId: string): Promise<HostSessionRecord | null> {
-    const host = getHost();
-    if (!host) return null;
-    const result = await host.call<{ session?: HostSessionRecord | null }>("session.get", { id: sessionId });
-    return result.session ?? null;
-  }
   return {
     async get(sessionId) {
-      const record = await fetchSession(sessionId);
-      return record ? toSessionSummary(record) : null;
+      const host = getHost();
+      if (!host) return null;
+      const { session } = await host.call<{ session: HostSessionRecord | null }>(
+        "session.getMetadata", { id: sessionId },
+      );
+      return session ? toSessionSummary(session) : null;
     },
     async history(sessionId, { limit, beforeItemId }) {
-      const record = await fetchSession(sessionId);
-      const messages = record?.messages ?? [];
-      const end = beforeItemId ? messages.findIndex((message) => message.id === beforeItemId) : messages.length;
-      const cut = end === -1 ? messages.length : end;
-      const start = Math.max(0, cut - limit);
-      return {
-        items: messages.slice(start, cut).map(toRacpItem),
-        hasMore: start > 0,
-      };
+      const host = getHost();
+      if (!host) return { items: [], hasMore: false };
+      const page = await host.call<{ messages: UiMessage[]; hasMoreBefore: boolean }>(
+        "session.historyPage", {
+          id: sessionId, messageLimit: limit,
+          ...(beforeItemId ? { beforeItemId } : {}),
+        },
+      );
+      return { items: page.messages.map(toRacpItem), hasMore: page.hasMoreBefore };
     },
   };
 }

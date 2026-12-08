@@ -17,7 +17,8 @@ describe("remote session deletion over RACP-WS", () => {
       async call<T>(method: string): Promise<T> {
         switch (method) {
           case "settings.get": return {} as T;
-          case "session.get": return { session: exists ? { id: "s1", projectPath: "/test" } : null } as T;
+          case "session.get":
+          case "session.getMetadata": return { session: exists ? { id: "s1", projectPath: "/test" } : null } as T;
           case "session.delete":
             exists = false;
             return { ok: true } as T;

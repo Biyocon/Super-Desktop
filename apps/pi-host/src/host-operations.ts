@@ -81,7 +81,7 @@ export function createSessionCatalog(deps: HostOperationsDeps): RacpSessionCatal
     });
   }
   async function get(host: HostRpc, sessionId: string): Promise<SessionSummary> {
-    const result = await host.call<{ session?: HostSessionRecord | null }>("session.get", { id: sessionId, messageLimit: 1 }).catch(hostError);
+    const result = await host.call<{ session?: HostSessionRecord | null }>("session.getMetadata", { id: sessionId }).catch(hostError);
     if (!result.session) throw new RacpError("NOT_FOUND", `session ${sessionId} is unknown`);
     return (await withProjectIds(host, [result.session]))[0]!;
   }
@@ -217,7 +217,7 @@ export function createWorkspaceAccess(deps: HostOperationsDeps): RacpWorkspaceAc
   const { getHost } = deps;
   async function sessionRoot(sessionId: string): Promise<string> {
     const host = requireHost(getHost);
-    const result = await host.call<{ session?: HostSessionRecord | null }>("session.get", { id: sessionId, messageLimit: 1 }).catch(hostError);
+    const result = await host.call<{ session?: HostSessionRecord | null }>("session.getMetadata", { id: sessionId }).catch(hostError);
     if (!result.session) throw new RacpError("NOT_FOUND", `session ${sessionId} is unknown`);
     const root = result.session.projectPath?.trim();
     if (!root) throw new RacpError("CONFLICT", "the session has no project root");

@@ -297,6 +297,11 @@ to later refresh and inference; the vendor picker does not collect them.
   Whole-session, non-assistant, streaming/error, or live-turn anchors return
   `CONFLICT`, normalized by Electron to `AGENT_BUSY`. The source turn continues
   without sharing runtime state with the child.
+- `session.getMetadata` — returns the session summary without opening the transcript.
+- `session.historyPage` — returns complete messages and `hasMoreBefore` for the
+  positive `messageLimit`, before `beforeItemId` when supplied. The remote Host
+  uses this method for snapshots and older history. A repeated message ID
+  keeps its first position and reads its latest complete record.
 - `session.get` — accepts an optional renderer read window:
   `messageBefore` is the exclusive zero-based end offset, `messageLimit` is
   the positive page size, and `contentLimit` is the positive character budget

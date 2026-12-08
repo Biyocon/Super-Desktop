@@ -239,6 +239,10 @@ type ToolBudgetHealth = {
   Whole-session, non-assistant, streaming/error, or live-turn anchors return
   `CONFLICT`, normalized by Electron to `AGENT_BUSY`. The source turn continues
   without sharing runtime state with the child.
+- `session.getMetadata` — 返回会话摘要，无需打开转录本。
+- `session.historyPage` — 按正数 `messageLimit` 返回完整消息和 `hasMoreBefore`，
+  如有 `beforeItemId` 则从该消息之前读取。远程宿主使用它读取快照和较早历史。
+  重复的消息 ID 保留首次出现的位置，并读取最新的完整记录。
 - `session.get`
 - `session.delete` 在移除会话行、转录本或附属数据之前，拒绝仍有运行中轮次的会话并返回 `CONFLICT`。
   检查与删除共用宿主 RPC 锁；空闲或未知会话仍返回原有的 `{ ok: boolean }` 结果。

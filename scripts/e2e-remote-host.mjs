@@ -219,13 +219,17 @@ try {
   const messageLine = (id, text) => JSON.stringify({
     type: "message", id, role: "user", createdAt: stamp, blocks: [{ type: "text", text }],
   }) + "\n";
+  const firstText = "Lang besked ".repeat(24_000);
+  const olderIds = Array.from({ length: 205 }, (_, i) => `older-${i}`);
   writeFileSync(join(transcriptDir, recoveryId + ".jsonl"), Buffer.concat([
     Buffer.from(JSON.stringify({ type: "session", schema: 1, sessionId: recoveryId, createdAt: stamp }) + "\n"),
+    ...olderIds.map((id, i) => Buffer.from(messageLine(id, i === 0 ? firstText : id))),
     Buffer.from(messageLine("before-interruption", "Før")),
     Buffer.from('{"type":"message","id":"interrupted","blocks":[{"type":"text","text":"'),
     // A later append has terminated the line that ended mid-character.
     Buffer.from([0xe2, 0x82, 0x0a]),
     Buffer.from(messageLine("after-interruption", "Efter")),
+    Buffer.from(messageLine("before-interruption", "Før, opdateret")),
   ]));
   await owner.client.close();
 
@@ -239,7 +243,28 @@ try {
   const recovered = await owner3.client.request("session/attach", { sessionId: recoveryId });
   const ids = recovered.snapshot?.items.map((item) => item.id);
   record("transcript-restores-around-interrupted-utf8-append",
-    ids?.length === 2 && ids[0] === "before-interruption" && ids[1] === "after-interruption");
+    recovered.snapshot?.hasMoreHistory === true &&
+    ids?.at(-2) === "before-interruption" && ids.at(-1) === "after-interruption");
+  const tail = await owner3.client.request("session/history", { sessionId: recoveryId, limit: 1 });
+  const earlier = await owner3.client.request("session/history", {
+    sessionId: recoveryId, limit: 1, beforeItemId: tail.items[0]?.id,
+  });
+  record("history-pages-use-stable-logical-positions-and-latest-messages",
+    tail.hasMore && tail.items.length === 1 && tail.items[0].id === "after-interruption" &&
+    earlier.hasMore && earlier.items.length === 1 && earlier.items[0].id === "before-interruption" &&
+    earlier.items[0].content.content === "Før, opdateret");
+  let page = earlier;
+  const olderItems = [];
+  while (page.hasMore && olderItems.length < olderIds.length) {
+    page = await owner3.client.request("session/history", {
+      sessionId: recoveryId, limit: 32, beforeItemId: page.items[0]?.id,
+    });
+    assert(page.items.length > 0, "history stopped before reaching the first page");
+    olderItems.unshift(...page.items);
+  }
+  record("history-pages-restore-the-complete-long-transcript",
+    !page.hasMore && JSON.stringify(olderItems.map((item) => item.id)) === JSON.stringify(olderIds) &&
+    olderItems[0]?.content.content === firstText);
   await owner3.client.close();
 } catch (error) {
   record("headless-remote-host-e2e", false, `${error?.message ?? error}\n${stderr.slice(-3000)}`);

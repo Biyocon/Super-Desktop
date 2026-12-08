@@ -20,7 +20,7 @@ function fakeHost(calls: Array<{ method: string; params: unknown }>, projectPath
       switch (method) {
         case "session.list":
           return { sessions: [...sessions.values()] } as T;
-        case "session.get":
+        case "session.getMetadata":
           return { session: sessions.get(String(params.id)) ?? null } as T;
         case "session.create": {
           const created = { id: "s2", title: params.title ?? "New", mode: params.mode ?? "agent", permissionMode: "ask", projectPath: params.projectPath };

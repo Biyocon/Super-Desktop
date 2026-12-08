@@ -23,12 +23,14 @@
 //! Unlike scratch dirs these files are user data: they are removed only with
 //! their session, never by an age or orphan sweep.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 
 /// Bumped when the line format changes shape incompatibly.
@@ -38,7 +40,7 @@ pub const TRANSCRIPT_SCHEMA: i64 = 1;
 /// not the flat UiMessage projection (spec 04 §1 "lossless transcripts").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MessageRecord {
+pub struct MessageRecord<Payload = Value> {
     pub id: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,10 +48,10 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
     /// Canonical block array (text / thinking / tool_call / attachment, open set).
-    pub blocks: Value,
+    pub blocks: Payload,
     /// usage / modelId / providerId / status / error / revision metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<Value>,
+    pub meta: Option<Payload>,
     /// RFC3339; storage keeps the wire spelling so files stay human-readable.
     pub created_at: String,
 }
@@ -187,6 +189,25 @@ pub struct TranscriptLayout {
     pub compaction_offsets: Vec<u64>,
     /// Byte length of the file prefix this layout describes.
     pub file_len: u64,
+    history: Option<Arc<HistoryIndex>>,
+}
+
+/// Message IDs keep their first position but read the latest complete record.
+#[derive(Debug, Default, Clone)]
+struct HistoryIndex {
+    positions: HashMap<String, usize>,
+    offsets: Vec<u64>,
+}
+
+impl HistoryIndex {
+    fn record(&mut self, id: String, offset: u64) {
+        let position = self.positions.entry(id).or_insert(self.offsets.len());
+        if *position == self.offsets.len() {
+            self.offsets.push(offset);
+        } else {
+            self.offsets[*position] = offset;
+        }
+    }
 }
 
 impl TranscriptLayout {
@@ -363,6 +384,24 @@ pub fn refresh_layout(
     session_id: &str,
     base: TranscriptLayout,
 ) -> Result<TranscriptLayout> {
+    refresh_layout_inner(data_dir, session_id, base, false)
+}
+
+/// Build the logical message index on the first history page, then reuse it.
+pub(crate) fn refresh_history_layout(
+    data_dir: &Path,
+    session_id: &str,
+    base: TranscriptLayout,
+) -> Result<TranscriptLayout> {
+    refresh_layout_inner(data_dir, session_id, base, true)
+}
+
+fn refresh_layout_inner(
+    data_dir: &Path,
+    session_id: &str,
+    base: TranscriptLayout,
+    need_history: bool,
+) -> Result<TranscriptLayout> {
     let path = transcript_path(data_dir, session_id)?;
     let len = match fs::metadata(&path) {
         Ok(meta) => meta.len(),
@@ -371,11 +410,19 @@ pub fn refresh_layout(
         }
         Err(e) => return Err(e).with_context(|| format!("stat {}", path.display())),
     };
-    if len == base.file_len {
+    let needs_index = need_history && base.history.is_none();
+    if len == base.file_len && !needs_index {
         return Ok(base);
     }
-    if len < base.file_len {
-        return scan_layout(&path, TranscriptLayout::default());
+    if len < base.file_len || needs_index {
+        return scan_layout(
+            &path,
+            TranscriptLayout {
+                history: (need_history || base.history.is_some())
+                    .then(|| Arc::new(HistoryIndex::default())),
+                ..TranscriptLayout::default()
+            },
+        );
     }
     scan_layout(&path, base)
 }
@@ -408,8 +455,16 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
         if !line.ends_with(b"\n") {
             break;
         }
-        match transcript_line(&line, path).and_then(sniff_line_kind) {
-            Some("message") => layout.message_offsets.push(offset),
+        let text = transcript_line(&line, path);
+        match text.and_then(sniff_line_kind) {
+            Some("message") => {
+                layout.message_offsets.push(offset);
+                if let Some(history) = layout.history.as_mut() {
+                    if let Ok(record) = serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line) {
+                        Arc::make_mut(history).record(record.id, offset);
+                    }
+                }
+            }
             Some("compaction") => layout.compaction_offsets.push(offset),
             _ => {}
         }
@@ -422,6 +477,37 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
     }
     layout.file_len = offset;
     Ok(layout)
+}
+
+/// Read a page of distinct messages before a stable message ID.
+pub(crate) fn read_history_page(
+    data_dir: &Path,
+    session_id: &str,
+    layout: &TranscriptLayout,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<MessageRecord>, bool)> {
+    let Some(history) = &layout.history else {
+        return Ok((Vec::new(), false));
+    };
+    let end = before
+        .and_then(|id| history.positions.get(id).copied())
+        .unwrap_or(history.offsets.len());
+    let start = end.saturating_sub(limit);
+    if start == end {
+        return Ok((Vec::new(), start > 0));
+    }
+    let path = transcript_path(data_dir, session_id)?;
+    let mut reader = BufReader::new(File::open(&path)?);
+    let mut line = Vec::new();
+    let mut messages = Vec::with_capacity(end - start);
+    for &offset in &history.offsets[start..end] {
+        reader.seek(SeekFrom::Start(offset))?;
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        messages.push(serde_json::from_slice(&line).context("decode indexed history message")?);
+    }
+    Ok((messages, start > 0))
 }
 
 /// Decode one record without letting invalid UTF-8 hide subsequent records.
@@ -1324,6 +1410,46 @@ mod tests {
             model_id: Some("model-1".into()),
             created_at: "2026-07-26T00:00:02Z".into(),
         }
+    }
+
+    #[test]
+    fn logical_history_reuses_the_index_and_picks_the_latest_complete_copy() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let stamp = "2026-07-26T00:00:00Z";
+        for id in ["first", "second", "third"] {
+            append_message(root, "s1", stamp, &record(id, id)).unwrap();
+        }
+        let physical = refresh_layout(root, "s1", TranscriptLayout::default()).unwrap();
+        let indexed = refresh_history_layout(root, "s1", physical).unwrap();
+        let reused = refresh_history_layout(root, "s1", indexed.clone()).unwrap();
+        assert!(Arc::ptr_eq(
+            indexed.history.as_ref().unwrap(),
+            reused.history.as_ref().unwrap()
+        ));
+        append_message(root, "s1", stamp, &record("first", "updated")).unwrap();
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(transcript_path(root, "s1").unwrap())
+                .unwrap();
+            file.write_all(b"{\"type\":\"message\",\"id\":\"first\",\"blocks\":[\n")
+                .unwrap();
+        }
+        let grown = refresh_history_layout(root, "s1", reused).unwrap();
+        let (tail, more) = read_history_page(root, "s1", &grown, None, 2).unwrap();
+        assert!(more);
+        assert_eq!(
+            tail.iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "third"]
+        );
+        let (head, more) = read_history_page(root, "s1", &grown, Some("second"), 2).unwrap();
+        assert!(!more);
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].id, "first");
+        assert_eq!(head[0].blocks[0]["text"], "updated");
     }
 
     #[test]

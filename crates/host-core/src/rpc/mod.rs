@@ -2352,6 +2352,44 @@ async fn handle_request(
             };
             Ok(json!({ "session": session }))
         }
+        "session.getMetadata" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let session = sessions::session_summary(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "session": session }))
+        }
+        "session.historyPage" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let limit = params
+                .get("messageLimit")
+                .and_then(Value::as_u64)
+                .filter(|limit| *limit > 0)
+                .and_then(|limit| usize::try_from(limit).ok())
+                .ok_or_else(|| rpc_err(1002, "positive messageLimit required", "INVALID_PARAMS"))?;
+            let before = match params.get("beforeItemId") {
+                None => None,
+                Some(Value::String(id)) => Some(id.as_str()),
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "beforeItemId must be a string",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
+            let st = state.lock().await;
+            let (messages, has_more_before) = sessions::history_page(&st.db, id, before, limit)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "messages": messages, "hasMoreBefore": has_more_before }))
+        }
         "session.get" => {
             let id = params
                 .get("id")
