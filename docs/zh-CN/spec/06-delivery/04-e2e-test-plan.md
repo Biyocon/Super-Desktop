@@ -8511,6 +8511,7 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
 - **前置条件**：已构建 host-core、shared 与 agent-runtime；隔离的临时数据目录；仅回环的 fixture provider。不使用真实凭证。
 - **步骤**：追加一条含 U+2028/U+2029、中文、emoji 以及转义 CR/LF 的用户消息；读取、重启 host 后再读。通过 AgentSidecar 发送 Unicode 提示；经 parent host proxy 恢复历史；流式返回并持久化 Unicode 回复。发送一条含相同字符的未知方法，再发健康检查。
 - **预期**：文本在持久化与所有 stdio 方向上保持不变。请求在 RPC 超时前完成；错误回复之后的请求仍可用。无需迁移现有会话。
+- **超限响应**：以较低的测试上限启动另一个宿主，同时恢复一个超限会话和一个较小的会话。只有超限请求收到带有 `host-response` 范围的 `LIMIT_EXCEEDED`；较小的会话仍可恢复。使用正常上限重启宿主后，较大的记录完整恢复。
 - **自动化**：`pnpm test:e2e:rpc-unicode`；`packages/shared/src/ndjson.test.ts` 额外覆盖每个 UTF-8 切分位置、连续帧、CRLF、EOF 与销毁。
 - **规格**：03-runtime/06-host-rpc-protocol §2。
 - **验收**：A（运行时），C（会话）。

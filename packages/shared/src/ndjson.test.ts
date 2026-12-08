@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readNdjsonLines } from "./ndjson.js";
+import { readNdjsonLines, type NdjsonFrameError } from "./ndjson.js";
 
 type DataListener = (chunk: string) => void;
 type SignalListener = () => void;
@@ -95,6 +95,40 @@ describe("readNdjsonLines", () => {
     for (const event of ["data", "end", "close"] as const) {
       expect(input.listenerCount(event)).toBe(0);
     }
+  });
+
+  it("accepts a split CRLF at the code-unit ceiling and resumes after an oversized frame", () => {
+    const input = new FakeNdjsonInput();
+    const lines: string[] = [];
+    const failures: NdjsonFrameError[] = [];
+    readNdjsonLines(input, (line) => lines.push(line), {
+      maxLineCodeUnits: 4,
+      onFrameError: (failure) => failures.push(failure),
+    });
+    input.write("中文🙂\r");
+    input.write("\n1234\r");
+    input.write("5\r");
+    input.write("discard this tail");
+    input.finish("\nok\nend");
+    expect(lines).toEqual(["中文🙂", "ok", "end"]);
+    expect(failures).toMatchObject([
+      { kind: "limit", prefix: "1234\r5\r", observedCodeUnits: 6, limitCodeUnits: 4 },
+    ]);
+  });
+
+  it("bounds the failed frame prefix and ignores its unterminated tail on EOF", () => {
+    const input = new FakeNdjsonInput();
+    const lines: string[] = [];
+    const failures: NdjsonFrameError[] = [];
+    readNdjsonLines(input, (line) => lines.push(line), {
+      maxLineCodeUnits: 256,
+      onFrameError: (failure) => failures.push(failure),
+    });
+    input.write("x".repeat(256));
+    input.finish("y".repeat(256));
+    expect(failures).toMatchObject([{ kind: "limit", prefix: "x".repeat(128) }]);
+    expect(lines).toEqual([]);
+    expect(input.listenerCount("data")).toBe(0);
   });
 
   it("stops buffered frames on close and removes only owned listeners", () => {

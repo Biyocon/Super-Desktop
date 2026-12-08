@@ -14903,10 +14903,15 @@ plugin-form fixtures in an isolated temporary directory at runtime.
   escaped CR/LF; read it, restart the host, and read it again. Send a Unicode
   prompt through AgentSidecar; restore history through the parent host proxy;
   stream and persist a Unicode answer. Send an unknown method containing the
-  same characters, then a health request.
+  same characters, then a health request. Open a second Host with a test
+  response ceiling and request an oversized session restore alongside a small
+  one. Reopen the data directory with the regular transport and restore the
+  original message.
 - **Expected:** Text survives unchanged across persistence and all stdio
   directions. Requests settle without RPC timeouts; error replies and subsequent
-  requests remain usable. No migration of existing sessions is needed.
+  requests remain usable. An oversized response returns a scoped
+  `LIMIT_EXCEEDED` while the other session restores successfully in the same
+  Host. The oversized row still restores in full with the regular ceiling.
 - **Automation:** `pnpm test:e2e:rpc-unicode`; `packages/shared/src/ndjson.test.ts`
   additionally checks every UTF-8 split boundary, consecutive frames, CRLF, EOF and disposal.
 - **Specs:** 03-runtime/06-host-rpc-protocol §2.

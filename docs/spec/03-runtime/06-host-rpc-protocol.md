@@ -24,6 +24,12 @@ MVP transport decision (**D001**):
 - Invalid JSON frames produce a diagnostic containing only the byte length,
   never payload text, before being discarded. Later complete frames remain
   readable. Existing session text is not rewritten or migrated.
+- Host stdout accepts frames up to the JavaScript engine's string length
+  ceiling, measured in UTF-16 code units. When a reply exceeds that ceiling,
+  the reader drains it through LF and rejects the matching request with
+  `LIMIT_EXCEEDED` and `data.scope: "host-response"`. Correlation uses the ID
+  at the start of the Host reply. Diagnostics report lengths only. Later
+  responses and notifications remain readable, and the transcript stays intact.
 - Encoding: UTF-8
 - Request/response: JSON-RPC 2.0 style
 
@@ -1143,7 +1149,7 @@ numeric slot; the string is the contract, the number is transport detail.
 | -32029 | HOST_OVERLOADED | RPC dispatcher capacity exhausted |
 | -32601 | — | unknown method |
 | -32700 | — | unparseable request line |
-| 1002 | LIMIT_EXCEEDED | an NDJSON request line over 64 MiB; Electron rejects the write before it reaches the pipe; if the host still sees it, the remainder of the line is drained, the reply keeps the request id when it can be peeked from the prefix, and the stdin reader keeps running |
+| 1002 | LIMIT_EXCEEDED | an NDJSON request line over 64 MiB; Electron rejects the write before it reaches the pipe; if the host still sees it, the remainder of the line is drained, the reply keeps the request id when it can be peeked from the prefix, and the stdin reader keeps running. A Host response beyond the JavaScript string ceiling returns the same code to its caller with scope `host-response`; stdout continues at the next frame |
 
 
 Tool outcomes (`TOOL_DENIED`, `TOOL_TIMEOUT`, `PATH_OUTSIDE_WORKSPACE`,

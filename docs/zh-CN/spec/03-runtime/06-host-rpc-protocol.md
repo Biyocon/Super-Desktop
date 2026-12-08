@@ -24,6 +24,10 @@ MVP 传输决策 (**D001**)：
   所有 Node stdio 读取器会跨输入块保留 UTF-8 字符，并在传输关闭时释放缓冲片段和监听器。
   为兼容起见，EOF 时接受最后一帧未以换行结束的情况。
 - 非法 JSON 帧会先产出仅含字节长度、不含载荷文本的诊断，然后丢弃。后续完整帧仍可读。现有会话文本不会被改写或迁移。
+- 宿主 stdout 接受不超过 JavaScript 引擎字符串长度上限的帧，按 UTF-16 代码单元计量。
+  响应超限时，读取器丢弃该帧直到 LF，并通过响应开头的 ID 拒绝相应请求，
+  返回 `LIMIT_EXCEEDED` 和 `data.scope: "host-response"`。诊断仅记录长度。
+  后续响应和通知仍可读取，转录本内容保持完整。
 - 编码：UTF-8
 - Request/response：JSON-RPC 2.0 风格
 
@@ -916,7 +920,7 @@ JSON-RPC 错误携带一个数字 `code` 以及 `data.errorCode`，后者是来�
 | -32029 | HOST_OVERLOADED | RPC 调度程序容量已耗尽 |
 | -32601 | — | 未知方法 |
 | -32700 | — | 无法解析的请求行 |
-| 1002 | LIMIT_EXCEEDED | 超过 64 MiB 的 NDJSON 请求行；Electron 在写入管道前拒绝；若主机仍读到该行，则读完余下部分、尽量从截断前缀取出请求 id 再应答，stdin 读取器继续运行 |
+| 1002 | LIMIT_EXCEEDED | 超过 64 MiB 的 NDJSON 请求行；Electron 在写入管道前拒绝；若主机仍读到该行，则读完余下部分、尽量从截断前缀取出请求 id 再应答，stdin 读取器继续运行。宿主响应超过 JavaScript 字符串长度上限时，同样返回该错误码，范围为 `host-response`，stdout 继续处理下一帧 |
 
 
 工具结果（`TOOL_DENIED`、`TOOL_TIMEOUT`、`PATH_OUTSIDE_WORKSPACE`、
