@@ -161,6 +161,7 @@ import {
 } from "./context-budget.js";
 import { PathMutex } from "./path-lock.js";
 import { DelegationChainRegistry } from "./delegation-chain.js";
+import { restoreSessionContext } from "./session-context-restore.js";
 import {
   extractReadFiles,
   isReadOnlyToolName,
@@ -920,6 +921,8 @@ export type AgentRuntimeOptions = {
   /** Persisted transcript to seed the agent with (session isolation: each
    * session's agent carries only its own history). */
   history?: UiMessage[];
+  /** Delegate transcripts were left in Host storage by the parent restore. */
+  archivedDelegationHistory?: boolean;
   /** Latest host-owned checkpoint used only to rebuild model context. */
   compaction?: ContextCompactionRecord;
   compactionSettings?: ContextCompactionSettings;
@@ -1602,6 +1605,7 @@ export class DesktopAgentRuntime {
   /** Transcript rows used to rebuild a resumed delegate's context (ADR 0279):
    * the seed history at launch plus every row this session's delegates emit. */
   private readonly transcriptHistory: UiMessage[];
+  private readonly archivedDelegationLoads = new Map<string, Promise<void>>();
   /** Row ids already in `transcriptHistory` from live delegate events, so a
    * retried stream appends once. */
   private readonly appendedDelegationRowIds = new Set<string>();
@@ -1818,9 +1822,11 @@ export class DesktopAgentRuntime {
     this.transcriptHistory = [...(opts.history ?? [])];
     this.fullEntries = this.historyToEntries(this.transcriptHistory);
     this.activeCompaction = opts.compaction;
-    this.delegationChains.hydrate(
-      rebuildChainsFromTranscript(this.transcriptHistory),
-    );
+    const chains = rebuildChainsFromTranscript(this.transcriptHistory);
+    if (opts.archivedDelegationHistory) {
+      for (const chain of chains) chain.archivedReadsPending = true;
+    }
+    this.delegationChains.hydrate(chains);
     const skillsPrompt = pluginSkillsPrompt(this.pluginSkills);
     // Parts: [0] is the product persona; [1:] are operational rules a custom
     // SYSTEM.md must not remove (tool guidance, delegation, scratch, skills).
@@ -3985,6 +3991,38 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     return undefined;
   }
 
+  private async restoreArchivedDelegation(chain: DelegationChain, epoch: number): Promise<void> {
+    const id = chain.delegateSessionId;
+    let pending = this.archivedDelegationLoads.get(id);
+    if (!pending) {
+      pending = (async () => {
+        const { messages } = await restoreSessionContext(this.host, this.sessionId, {
+          kind: "delegation",
+          parentToolCallIds: chain.toolCallIds,
+        });
+        if (this.disposed || this.runCancelled || this.turnHadError || epoch !== this.turnEpoch) {
+          throw new Error("The parent turn ended before the delegation history was restored.");
+        }
+        const existing = new Set(this.transcriptHistory.map((row) => row.id));
+        const archived = selectChainRows(messages, chain).filter((row) => !existing.has(row.id));
+        for (let end = archived.length; end > 0;) {
+          const start = Math.max(0, end - 1024);
+          this.transcriptHistory.unshift(...archived.slice(start, end));
+          end = start;
+        }
+        const reads = extractReadFiles(selectChainRows(this.transcriptHistory, chain));
+        this.delegationChains.restoreReadBudget(id, reads.files, reads.lineCount);
+        this.refreshResumablePrompt();
+      })();
+      this.archivedDelegationLoads.set(id, pending);
+    }
+    try {
+      await pending;
+    } finally {
+      if (this.archivedDelegationLoads.get(id) === pending) this.archivedDelegationLoads.delete(id);
+    }
+  }
+
   /**
    * Rebuild the delegate's prior conversation from its transcript rows. The
    * rows carry `parentToolCallId` for exactly the chain's `Task` calls, so the
@@ -4175,9 +4213,14 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const startedAt = Date.now();
         // The delegate runs in the background (ADR 0089): `Task` returns
         // immediately with a delegation id, and TaskWait converges later.
-        const resumeLookup = resume
+        const resumeEpoch = this.turnEpoch;
+        let resumeLookup = resume
           ? this.resolveResumeChain(resume, definition.name)
           : undefined;
+        if (resumeLookup?.ok && resumeLookup.chain.archivedReadsPending) {
+          await this.restoreArchivedDelegation(resumeLookup.chain, resumeEpoch);
+          resumeLookup = this.resolveResumeChain(resume, definition.name);
+        }
         if (resume && resumeLookup && !resumeLookup.ok) {
           return this.subagentToolError(toolCallId, resumeLookup.message);
         }
@@ -4187,7 +4230,6 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         // never swap models by accident. When the recorded binding is gone the
         // run continues on the definition's current one and says so in its
         // lifecycle details, because refusing would strand the chain forever.
-        const resumeEpoch = this.turnEpoch;
         const resumedProvider = resumedChain
           ? await this.resumedChainProvider(resumedChain, definition)
           : undefined;

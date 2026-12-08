@@ -252,7 +252,7 @@ async function runtimeFor(
     return reusable;
   }
 
-  const { messages, compaction } = await restoreSessionContext(hostProxy, sessionId);
+  const { messages, compaction } = await restoreSessionContext(hostProxy, sessionId, { kind: "parent" });
   let history = await hydrateAttachmentHistory(messages, {
     scratchDir: params.scratchDir,
     projectPath: params.projectPath,
@@ -280,6 +280,7 @@ async function runtimeFor(
     thinkingLevel,
     infiniteProviderRetry: params.infiniteProviderRetry === true,
     history,
+    archivedDelegationHistory: true,
     compaction,
     compactionSettings: params.compactionSettings,
     pluginTools,

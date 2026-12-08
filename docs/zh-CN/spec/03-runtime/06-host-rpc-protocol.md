@@ -253,6 +253,9 @@ type ToolBudgetHealth = {
   仅第一页返回最新的压缩检查点。写入转录本或宿主重启后，游标失效。
   收到 `CONFLICT` 时，运行时丢弃已读取的页面并从头重试一次。
   会话不存在时返回 `NOT_FOUND`。
+  默认读取完整转录本。`scope: { kind: "parent" }` 只读取顶层记录和最新检查点。
+  `scope: { kind: "delegation", parentToolCallIds }` 只读取对应 Task 的子记录，
+  无检查点。续页须沿用相同的范围和游标，游标位置包含跳过的记录。
 - `session.get`
 - `session.delete` 在移除会话行、转录本或附属数据之前，拒绝仍有运行中轮次的会话并返回 `CONFLICT`。
   检查与删除共用宿主 RPC 锁；空闲或未知会话仍返回原有的 `{ ok: boolean }` 结果。

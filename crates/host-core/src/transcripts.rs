@@ -23,7 +23,7 @@
 //! Unlike scratch dirs these files are user data: they are removed only with
 //! their session, never by an age or orphan sweep.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub const TRANSCRIPT_SCHEMA: i64 = 1;
 /// not the flat UiMessage projection (spec 04 §1 "lossless transcripts").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MessageRecord<Payload = Value> {
+pub struct MessageRecord<Payload = Value, Metadata = Payload> {
     pub id: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,7 +51,7 @@ pub struct MessageRecord<Payload = Value> {
     pub blocks: Payload,
     /// usage / modelId / providerId / status / error / revision metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<Payload>,
+    pub meta: Option<Metadata>,
     /// RFC3339; storage keeps the wire spelling so files stay human-readable.
     pub created_at: String,
 }
@@ -192,12 +192,24 @@ pub struct TranscriptLayout {
     history: Option<Arc<HistoryIndex>>,
 }
 
+#[derive(Debug, Clone)]
+struct IndexedMessage {
+    offset: u64,
+    parent_tool_call_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexedMetadata {
+    parent_tool_call_id: Option<Value>,
+}
+
 /// Message IDs keep their first position but read the latest complete record.
 #[derive(Debug, Clone)]
 struct HistoryIndex {
     generation: uuid::Uuid,
     positions: HashMap<String, usize>,
-    offsets: Vec<u64>,
+    messages: Vec<IndexedMessage>,
 }
 
 impl Default for HistoryIndex {
@@ -205,18 +217,18 @@ impl Default for HistoryIndex {
         Self {
             generation: uuid::Uuid::new_v4(),
             positions: HashMap::new(),
-            offsets: Vec::new(),
+            messages: Vec::new(),
         }
     }
 }
 
 impl HistoryIndex {
-    fn record(&mut self, id: String, offset: u64) {
-        let position = self.positions.entry(id).or_insert(self.offsets.len());
-        if *position == self.offsets.len() {
-            self.offsets.push(offset);
+    fn record(&mut self, id: String, message: IndexedMessage) {
+        let position = self.positions.entry(id).or_insert(self.messages.len());
+        if *position == self.messages.len() {
+            self.messages.push(message);
         } else {
-            self.offsets[*position] = offset;
+            self.messages[*position] = message;
         }
     }
 }
@@ -471,8 +483,30 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
             Some("message") => {
                 layout.message_offsets.push(offset);
                 if let Some(history) = layout.history.as_mut() {
-                    if let Ok(record) = serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line) {
-                        Arc::make_mut(history).record(record.id, offset);
+                    let indexed =
+                        serde_json::from_slice::<MessageRecord<IgnoredAny, IndexedMetadata>>(&line)
+                            .map(|record| {
+                                let parent_tool_call_id = record
+                                    .meta
+                                    .and_then(|meta| meta.parent_tool_call_id)
+                                    .and_then(|id| {
+                                        id.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+                                    });
+                                (record.id, parent_tool_call_id)
+                            })
+                            .or_else(|_| {
+                                // Older records can contain non-object metadata.
+                                serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line)
+                                    .map(|record| (record.id, None))
+                            });
+                    if let Ok((id, parent_tool_call_id)) = indexed {
+                        Arc::make_mut(history).record(
+                            id,
+                            IndexedMessage {
+                                offset,
+                                parent_tool_call_id,
+                            },
+                        );
                     }
                 }
             }
@@ -503,7 +537,7 @@ pub(crate) fn read_history_page(
     };
     let end = before
         .and_then(|id| history.positions.get(id).copied())
-        .unwrap_or(history.offsets.len());
+        .unwrap_or(history.messages.len());
     let start = end.saturating_sub(limit);
     if start == end {
         return Ok((Vec::new(), start > 0));
@@ -512,8 +546,8 @@ pub(crate) fn read_history_page(
     let mut reader = BufReader::new(File::open(&path)?);
     let mut line = Vec::new();
     let mut messages = Vec::with_capacity(end - start);
-    for &offset in &history.offsets[start..end] {
-        reader.seek(SeekFrom::Start(offset))?;
+    for message in &history.messages[start..end] {
+        reader.seek(SeekFrom::Start(message.offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
         messages.push(serde_json::from_slice(&line).context("decode indexed history message")?);
@@ -521,11 +555,40 @@ pub(crate) fn read_history_page(
     Ok((messages, start > 0))
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum RestoreScope {
+    #[default]
+    Full,
+    Parent,
+    Delegation {
+        #[serde(rename = "parentToolCallIds")]
+        parent_tool_call_ids: BTreeSet<String>,
+    },
+}
+
+impl RestoreScope {
+    fn includes(&self, message: &IndexedMessage) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Parent => message.parent_tool_call_id.is_none(),
+            Self::Delegation {
+                parent_tool_call_ids,
+            } => message
+                .parent_tool_call_id
+                .as_ref()
+                .is_some_and(|id| parent_tool_call_ids.contains(id)),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RestoreCursor {
     position: usize,
     generation: String,
+    #[serde(default)]
+    scope: RestoreScope,
 }
 
 #[derive(Default)]
@@ -542,6 +605,7 @@ pub(crate) fn read_restore_page(
     session_id: &str,
     layout: &TranscriptLayout,
     cursor: Option<&RestoreCursor>,
+    scope: &RestoreScope,
 ) -> Result<Option<RestorePage>> {
     const MESSAGE_LIMIT: usize = 32;
     const TARGET_BYTES: usize = 8 * 1024 * 1024;
@@ -552,8 +616,9 @@ pub(crate) fn read_restore_page(
     let start = match cursor {
         Some(cursor)
             if cursor.generation == generation
+                && &cursor.scope == scope
                 && cursor.position > 0
-                && cursor.position < history.offsets.len() =>
+                && cursor.position < history.messages.len() =>
         {
             cursor.position
         }
@@ -565,7 +630,7 @@ pub(crate) fn read_restore_page(
     let mut line = Vec::new();
     let mut page = RestorePage::default();
     let mut bytes = 0;
-    if start == 0 {
+    if start == 0 && !matches!(scope, RestoreScope::Delegation { .. }) {
         for &offset in layout.compaction_offsets.iter().rev() {
             reader.seek(SeekFrom::Start(offset))?;
             line.clear();
@@ -577,24 +642,32 @@ pub(crate) fn read_restore_page(
             }
         }
     }
-    for &offset in history.offsets[start..].iter().take(MESSAGE_LIMIT) {
-        reader.seek(SeekFrom::Start(offset))?;
+    let mut next = None;
+    for (index, message) in history.messages.iter().enumerate().skip(start) {
+        if !scope.includes(message) {
+            continue;
+        }
+        if page.messages.len() == MESSAGE_LIMIT
+            || (bytes >= TARGET_BYTES && !page.messages.is_empty())
+        {
+            next = Some(index);
+            break;
+        }
+        reader.seek(SeekFrom::Start(message.offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
         if !page.messages.is_empty() && bytes.saturating_add(line.len()) > TARGET_BYTES {
+            next = Some(index);
             break;
         }
         page.messages
             .push(serde_json::from_slice(&line).context("decode indexed history message")?);
         bytes = bytes.saturating_add(line.len());
-        if bytes >= TARGET_BYTES {
-            break;
-        }
     }
-    let position = start + page.messages.len();
-    page.next_cursor = (position < history.offsets.len()).then_some(RestoreCursor {
+    page.next_cursor = next.map(|position| RestoreCursor {
         position,
         generation,
+        scope: scope.clone(),
     });
     Ok(Some(page))
 }

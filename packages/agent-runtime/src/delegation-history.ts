@@ -57,6 +57,8 @@ export type DelegationChain = {
   readFiles: string[];
   /** Cumulative lines the chain's read-only tools have produced. */
   readLineCount: number;
+  /** The archived delegate rows and their read budget load on resume. */
+  archivedReadsPending?: boolean;
   /** First `task` brief; seeds the resumed run's opening user turn. */
   originalTask?: string;
   /** Settled `delegationId` of the chain's latest run, for the prompt listing. */
@@ -685,7 +687,7 @@ export function formatResumableList(chains: readonly ResumableChain[]): string {
     lines.push(
       `- ${chain.agentName} / ${chain.latestDelegationId}: ${chain.latestObjective || "(no label)"}`,
     );
-    lines.push(`  Files read: ${files}`);
+    lines.push(`  Files read: ${chain.archivedReadsPending ? "available on resume" : files}`);
   }
   return lines.join("\n");
 }

@@ -182,8 +182,11 @@ would contradict the existing semantics.
 The chain registry is in memory, but the chain relationship is recoverable:
 `Task` tool rows are persisted with their arguments, including `resume`. At
 session launch the runtime scans the transcript's `Task` rows, groups them by
-their `resume` links into chains, and rehydrates the secondary index. Restart
-does not lose resumability.
+their `resume` links into chains, and rehydrates the secondary index. The
+parent model context read leaves delegate bodies on disk. A matching
+`Task.resume` fetches the selected chain's rows through scoped Host pages,
+rebuilds its read totals and checks its budget before issuing a provider
+request. The prompt marks archived read targets as available on resume.
 
 Two details make a rebuilt chain behave like a live one. Agent names are
 normalized on rebuild (`Explorer` and `explorer.md` both mean `explorer`), so the

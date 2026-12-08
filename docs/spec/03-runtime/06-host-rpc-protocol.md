@@ -315,7 +315,11 @@ to later refresh and inference; the vendor picker does not collect them.
   latest compaction checkpoint is returned only on the first page. Cursors
   expire after a transcript write or Host restart. On `CONFLICT`, the runtime
   discards the pages and retries once from the beginning. An unknown session
-  returns `NOT_FOUND`.
+  returns `NOT_FOUND`. The default scope is the full transcript. Use
+  `scope: { kind: "parent" }` for top-level rows and the latest checkpoint.
+  Use `scope: { kind: "delegation", parentToolCallIds }` for the child rows of
+  the specified Task calls, without a checkpoint. Continue with the same
+  scope and cursor. The cursor's position advances over skipped rows.
 - `session.get` — accepts an optional renderer read window:
   `messageBefore` is the exclusive zero-based end offset, `messageLimit` is
   the positive page size, and `contentLimit` is the positive character budget

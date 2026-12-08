@@ -1435,9 +1435,10 @@ pub(crate) fn restore_context(
     db: &Database,
     id: &str,
     cursor: Option<&transcripts::RestoreCursor>,
+    scope: &transcripts::RestoreScope,
 ) -> Result<Option<transcripts::RestorePage>> {
     let layout = load_session_layout(db, id, true)?;
-    transcripts::read_restore_page(db.data_dir(), id, &layout, cursor)
+    transcripts::read_restore_page(db.data_dir(), id, &layout, cursor, scope)
 }
 
 /// Load a session detail with an optional renderer-facing message window.
@@ -4790,15 +4791,22 @@ mod tests {
             .collect();
         replace_messages(&db, &session.id, &forward).unwrap();
         let forward_len = std::fs::metadata(&path).unwrap().len();
-        let page = restore_context(&db, &session.id, None).unwrap().unwrap();
+        let page = restore_context(&db, &session.id, None, &transcripts::RestoreScope::Full)
+            .unwrap()
+            .unwrap();
         assert_eq!(page.messages[0].id, "forward-00");
         let cursor = page.next_cursor.unwrap();
         let reversed: Vec<_> = forward.into_iter().rev().collect();
         replace_messages(&db, &session.id, &reversed).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), forward_len);
-        assert!(restore_context(&db, &session.id, Some(&cursor))
-            .unwrap()
-            .is_none());
+        assert!(restore_context(
+            &db,
+            &session.id,
+            Some(&cursor),
+            &transcripts::RestoreScope::Full
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]

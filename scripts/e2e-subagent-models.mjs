@@ -3,15 +3,23 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readNdjsonLines } from "../packages/shared/dist/ndjson.js";
 import { fileURLToPath } from "node:url";
+import { Host, resolveHostBinary } from "./e2e/host.mjs";
+import { MAX_RESUMABLE_READ_LINES } from "../packages/shared/dist/index.js";
 
 const requests = [];
 const resolutions = [];
 const scenarios = new Map();
 const events = [];
 const pending = new Map();
-const histories = new Map();
+const archiveSessions = new Set();
+const archiveRequests = [];
+let archiveDir;
+let archiveHost;
 let dynamicEnabled = true;
 let sequence = 0;
 const server = createServer(async (req, res) => {
@@ -116,8 +124,16 @@ const lines = readNdjsonLines(child.stdout, (line) => {
       send(params.key === "fixture/dynamic" && dynamicEnabled
         ? { id: message.id, result: model("dynamic") }
         : { id: message.id, error: { code: -32000, message: "model is not enabled for delegation" } });
+    } else if (method === "session.restoreContext" && archiveSessions.has(params.id)) {
+      archiveRequests.push(params);
+      void archiveHost.call(method, params).then(
+        (result) => send({ id: message.id, result }),
+        (error) => send({ id: message.id, error: {
+          code: -32000, message: error.message, data: { errorCode: error.errorCode },
+        } }),
+      );
     } else {
-      send({ id: message.id, result: method === "session.restoreContext" ? { messages: histories.get(params.id) ?? [], compaction: null, nextCursor: null } : {} });
+      send({ id: message.id, result: method === "session.restoreContext" ? { messages: [], compaction: null, nextCursor: null } : {} });
     }
   } else if (message.id != null) {
     const entry = pending.get(message.id);
@@ -155,7 +171,6 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
     ...(inheritCatalog ? [definition("worker", undefined, { inheritTools: true, tools: [] })] : []),
   ];
   const marker = `scenario-${id}`;
-  if (options.history) histories.set(sessionId, options.history);
   const before = requests.length;
   scenarios.set(id, { marker, args: { ...args, task: `Complete fixture ${id}.` } });
   await rpc("agent.prompt", {
@@ -178,7 +193,16 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
   if (expectedModel) assert.deepEqual(delegates.map((p) => p.model), options.expectedAttempts ?? [expectedModel]);
   else {
     assert.equal(delegates.length, 0, "forbidden override must not issue a provider request");
-    assert.ok(captured.some((p) => p.messages.some((m) => m.role === "tool" && JSON.stringify(m.content).includes("not available for delegation"))));
+    const reason = options.expectedError ?? "not available for delegation";
+    assert.ok(captured.some((p) => p.messages.some((m) => m.role === "tool" && JSON.stringify(m.content).includes(reason))));
+  }
+  if (options.archivedContent) {
+    assert.ok(!JSON.stringify(parent.messages).includes(options.archivedContent), "archived child rows stay out of parent context");
+    for (const delegate of delegates) {
+      const payload = JSON.stringify(delegate.messages);
+      assert.ok(payload.includes(options.archivedContent), "delegate resumes with its saved history");
+      assert.ok(!payload.includes("Unrelated subagent report"), "sibling history stays out of the resumed delegate");
+    }
   }
   if (fallbackModels) {
     for (const pin of fallbackModels) {
@@ -272,17 +296,60 @@ try {
   const revoked = await run("on-demand-revoked", { agent: "explorer", model: "fixture/dynamic" }, undefined, ["fixture/allowed"], "demand");
   assert.equal(revoked.runtimeId, demand.runtimeId, "revocation must work even when the launch catalog is unchanged");
   dynamicEnabled = true;
-  const restartedHistory = [
-    { id: "old-task", role: "tool", content: "", createdAt: "2026-09-21T00:00:00.000Z", toolName: "Task", toolCallId: "old-task",
-      toolArgs: { agent: "explorer", task: "Inspect the fixture." }, toolStatus: "success",
-      toolResult: { details: { delegationId: "old-delegation", status: "completed", modelId: "parent" } } },
-    { id: "old-child", role: "assistant", content: "Fixture inspected.", status: "complete", createdAt: "2026-09-21T00:00:01.000Z",
-      parentToolCallId: "old-task", agentName: "explorer", providerId: "fixture", modelId: "parent" },
-  ];
-  await run("resume-private-collision", { agent: "explorer", resume: "old-delegation" }, "parent", [], "resume-restarted", {
-    history: restartedHistory,
+  archiveDir = await mkdtemp(join(tmpdir(), "pi-archived-delegation-"));
+  archiveHost = new Host(resolveHostBinary(), archiveDir);
+  await archiveHost.start(11);
+  const reopened = (await archiveHost.call("session.create", { title: "Archived delegation", mode: "agent" })).session.id;
+  const overBudget = (await archiveHost.call("session.create", { title: "Archived read limit", mode: "agent" })).session.id;
+  archiveSessions.add(reopened);
+  archiveSessions.add(overBudget);
+  const oldTask = {
+    id: "old-task", role: "tool", content: "", createdAt: "2026-09-21T00:00:00.000Z", toolName: "Task", toolCallId: "old-task",
+    toolArgs: { agent: "explorer", task: "Inspect the fixture." }, toolStatus: "success",
+    toolResult: { details: { delegationId: "old-delegation", status: "completed", modelId: "parent" } },
+  };
+  const lastReport = "Archived fixture inspected at the end";
+  const oldRows = Array.from({ length: 34 }, (_, index) => ({
+    id: `old-child-${index}`, role: "assistant", content: index === 33 ? lastReport : `Archived child reply ${index}`,
+    status: "complete", createdAt: "2026-09-21T00:00:01.000Z",
+    parentToolCallId: "old-task", agentName: "explorer", providerId: "fixture", modelId: "parent",
+  }));
+  await archiveHost.call("session.replaceMessages", {
+    sessionId: reopened,
+    messages: [oldTask, ...oldRows.slice(0, 10), {
+      ...oldRows[0], id: "wrong-child", content: "Unrelated subagent report", parentToolCallId: "another-task",
+    }, ...oldRows.slice(10)],
+  });
+  await archiveHost.call("session.replaceMessages", {
+    sessionId: overBudget,
+    messages: [{ ...oldTask, id: "budget-task-row" }, {
+      id: "old-read", role: "tool", content: "", createdAt: "2026-09-21T00:00:01.000Z",
+      parentToolCallId: "old-task", agentName: "explorer",
+      toolName: "Read", toolCallId: "archived-read", toolArgs: { path: "fixture.txt" },
+      toolStatus: "success", toolResult: { text: "line\n".repeat(MAX_RESUMABLE_READ_LINES) },
+    }],
+  });
+  await archiveHost.stop();
+  await archiveHost.start(11);
+  await run("resume-private-collision", { agent: "explorer", resume: "old-delegation" }, "parent", [], reopened, {
+    archivedContent: lastReport,
     bindings: { "fixture/private": { ...model("parent"), id: "private-account", headers: { "x-fixture-account": "private-account" } } },
   });
+  const archivedCalls = archiveRequests.filter((call) => call.id === reopened);
+  assert.deepEqual(archivedCalls.map((call) => call.scope.kind), ["parent", "delegation", "delegation"]);
+  const parentProjection = await archiveHost.call("session.restoreContext", archivedCalls[0]);
+  assert.deepEqual(parentProjection.messages.map((message) => message.id), ["old-task"]);
+  assert.deepEqual(archivedCalls.slice(1).map((call) => call.scope.parentToolCallIds), [["old-task"], ["old-task"]]);
+  assert.ok(archivedCalls[2].cursor.position > 32, "the cursor progresses past unrelated rows");
+  const validContinuation = await archiveHost.call("session.restoreContext", archivedCalls[2]);
+  assert.equal(validContinuation.messages.at(-1)?.content, lastReport);
+  await assert.rejects(archiveHost.call("session.restoreContext", {
+    ...archivedCalls[2], scope: { kind: "parent" },
+  }), (error) => error.errorCode === "CONFLICT");
+  await run("resume-archived-read-budget", { agent: "explorer", resume: "old-delegation" }, undefined, [], overBudget, {
+    expectedError: "has read too much to resume cheaply",
+  });
+  console.log("PASS E2E-SUBAGENT-archived-history: real Host restores only the selected delegation, with its read budget");
   await run("session-inheritance", { agent: "explorer", model: "fixture/parent" }, "parent", []);
   const first = await run("before-revocation", { agent: "explorer", model: "fixture/allowed" }, "allowed", ["fixture/allowed"], "reload");
   const second = await run("after-revocation", { agent: "explorer", model: "fixture/allowed" }, undefined, [], "reload");
@@ -329,4 +396,6 @@ try {
   lines.close();
   for (const entry of pending.values()) clearTimeout(entry.timer);
   await new Promise((resolve) => server.close(resolve));
+  await archiveHost?.stop();
+  if (archiveDir) await rm(archiveDir, { recursive: true, force: true });
 }

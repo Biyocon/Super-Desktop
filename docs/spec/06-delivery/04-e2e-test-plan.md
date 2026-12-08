@@ -11344,6 +11344,17 @@ This test plan spec is accepted when:
 E2E-165b, E2E-165c, and E2E-165d (A2A push, cross-session A2A, parent A2A)
 are withdrawn with ADR 0165.
 
+### E2E-SUBAGENT-archived-history
+
+- **Steps**: Store a 34-row delegate history and an unrelated child row.
+  Restart host-core and resume the delegate. Attempt a second resume whose
+  archived Read output exceeds the existing budget.
+- **Expected**: The parent receives the Task result. The selected delegate
+  resumes with its saved rows across two pages, excluding sibling history.
+  The over-budget resume stops before a provider request for the delegate.
+- **Command**: `pnpm test:e2e:subagent-models` with the real Host and sidecar
+  and a loopback provider.
+
 #### E2E-166: Subagent model selection
 
 - **Preconditions**: Agent mode; at least one provider has two configured model

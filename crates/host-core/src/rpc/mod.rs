@@ -2401,6 +2401,12 @@ async fn handle_request(
                 .map(|value| serde_json::from_value(value.clone()))
                 .transpose()
                 .map_err(|_| rpc_err(1002, "invalid restore cursor", "INVALID_PARAMS"))?;
+            let scope = params
+                .get("scope")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| rpc_err(1002, "invalid restore scope", "INVALID_PARAMS"))?
+                .unwrap_or_default();
             let st = state.lock().await;
             if sessions::session_summary(&st.db, id)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
@@ -2408,7 +2414,7 @@ async fn handle_request(
             {
                 return Err(rpc_err(1007, "session not found", "NOT_FOUND"));
             }
-            let page = sessions::restore_context(&st.db, id, cursor.as_ref())
+            let page = sessions::restore_context(&st.db, id, cursor.as_ref(), &scope)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
                 .ok_or_else(|| rpc_err(1008, "context restore cursor is stale", "CONFLICT"))?;
             let messages: Vec<_> = page

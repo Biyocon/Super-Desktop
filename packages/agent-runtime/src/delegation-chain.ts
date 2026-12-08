@@ -146,6 +146,21 @@ export class DelegationChainRegistry {
     });
   }
 
+  restoreReadBudget(
+    delegateSessionId: string,
+    files: string[],
+    lineCount: number,
+  ): void {
+    const chain = this.chains.get(delegateSessionId);
+    if (!chain) return;
+    this.chains.set(delegateSessionId, {
+      ...chain,
+      readFiles: files,
+      readLineCount: lineCount,
+      archivedReadsPending: false,
+    });
+  }
+
   /** Record the binding the running delegate switched to (fallback models). */
   retarget(
     delegateSessionId: string,
