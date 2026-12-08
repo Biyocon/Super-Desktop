@@ -1430,6 +1430,17 @@ pub(crate) fn history_page(
     Ok((records.into_iter().map(record_to_ui).collect(), has_more))
 }
 
+/// Project the fields needed to identify an archived Task chain.
+pub(crate) fn archived_task_index(record: MessageRecord) -> UiMessage {
+    let mut message = record_to_ui(record);
+    message.content.clear();
+    message.tool_result = message
+        .tool_result
+        .and_then(|value| value.get("details").cloned())
+        .map(|details| json!({ "details": details }));
+    message
+}
+
 /// Read model context in transcript order, with a checkpoint on the first page.
 pub(crate) fn restore_context(
     db: &Database,

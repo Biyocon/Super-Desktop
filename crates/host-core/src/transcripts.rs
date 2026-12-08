@@ -196,6 +196,23 @@ pub struct TranscriptLayout {
 struct IndexedMessage {
     offset: u64,
     parent_tool_call_id: Option<String>,
+    resets_tool_carrier: bool,
+    is_task: bool,
+}
+
+impl IndexedMessage {
+    fn from_record<Metadata>(
+        record: &MessageRecord<IgnoredAny, Metadata>,
+        offset: u64,
+        parent_tool_call_id: Option<String>,
+    ) -> Self {
+        Self {
+            offset,
+            parent_tool_call_id,
+            resets_tool_carrier: matches!(record.role.as_str(), "user" | "assistant"),
+            is_task: record.role == "tool" && record.tool_name.as_deref() == Some("Task"),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -483,30 +500,29 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
             Some("message") => {
                 layout.message_offsets.push(offset);
                 if let Some(history) = layout.history.as_mut() {
-                    let indexed =
-                        serde_json::from_slice::<MessageRecord<IgnoredAny, IndexedMetadata>>(&line)
-                            .map(|record| {
-                                let parent_tool_call_id = record
-                                    .meta
-                                    .and_then(|meta| meta.parent_tool_call_id)
-                                    .and_then(|id| {
-                                        id.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-                                    });
-                                (record.id, parent_tool_call_id)
-                            })
-                            .or_else(|_| {
-                                // Older records can contain non-object metadata.
-                                serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line)
-                                    .map(|record| (record.id, None))
-                            });
-                    if let Ok((id, parent_tool_call_id)) = indexed {
-                        Arc::make_mut(history).record(
-                            id,
-                            IndexedMessage {
-                                offset,
-                                parent_tool_call_id,
-                            },
-                        );
+                    let indexed = serde_json::from_slice::<
+                        MessageRecord<IgnoredAny, IndexedMetadata>,
+                    >(&line)
+                    .map(|record| {
+                        let parent_tool_call_id = record
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.parent_tool_call_id.as_ref())
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_owned);
+                        let row = IndexedMessage::from_record(&record, offset, parent_tool_call_id);
+                        (record.id, row)
+                    })
+                    .or_else(|_| {
+                        // Older records can contain non-object metadata.
+                        serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line).map(|record| {
+                            let row = IndexedMessage::from_record(&record, offset, None);
+                            (record.id, row)
+                        })
+                    });
+                    if let Ok((id, row)) = indexed {
+                        Arc::make_mut(history).record(id, row);
                     }
                 }
             }
@@ -561,6 +577,7 @@ pub(crate) enum RestoreScope {
     #[default]
     Full,
     Parent,
+    Model,
     Delegation {
         #[serde(rename = "parentToolCallIds")]
         parent_tool_call_ids: BTreeSet<String>,
@@ -571,7 +588,7 @@ impl RestoreScope {
     fn includes(&self, message: &IndexedMessage) -> bool {
         match self {
             Self::Full => true,
-            Self::Parent => message.parent_tool_call_id.is_none(),
+            Self::Parent | Self::Model => message.parent_tool_call_id.is_none(),
             Self::Delegation {
                 parent_tool_call_ids,
             } => message
@@ -589,11 +606,15 @@ pub(crate) struct RestoreCursor {
     generation: String,
     #[serde(default)]
     scope: RestoreScope,
+    #[serde(default)]
+    model_start: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct RestorePage {
     pub messages: Vec<MessageRecord>,
+    pub archived_tasks: Vec<MessageRecord>,
+    pub omitted_prefix: bool,
     pub compaction: Option<CompactionRecord>,
     pub next_cursor: Option<RestoreCursor>,
 }
@@ -618,7 +639,9 @@ pub(crate) fn read_restore_page(
             if cursor.generation == generation
                 && &cursor.scope == scope
                 && cursor.position > 0
-                && cursor.position < history.messages.len() =>
+                && cursor.position < history.messages.len()
+                && cursor.model_start < history.messages.len()
+                && (cursor.model_start == 0 || matches!(scope, RestoreScope::Model)) =>
         {
             cursor.position
         }
@@ -642,32 +665,65 @@ pub(crate) fn read_restore_page(
             }
         }
     }
+    let mut model_start = cursor.map_or(0, |cursor| cursor.model_start);
+    if start == 0 && matches!(scope, RestoreScope::Model) {
+        if let Some(checkpoint) = &page.compaction {
+            let boundary = history
+                .positions
+                .get(&checkpoint.through_message_id)
+                .copied();
+            if let Some(boundary) =
+                boundary.filter(|&index| history.messages[index].parent_tool_call_id.is_none())
+            {
+                // Starting at the last carrier reset preserves the association
+                // between assistant tool calls and results around the checkpoint.
+                model_start = history.messages[..=boundary]
+                    .iter()
+                    .rposition(|message| {
+                        message.parent_tool_call_id.is_none() && message.resets_tool_carrier
+                    })
+                    .unwrap_or(0);
+                page.omitted_prefix = model_start > 0;
+            } else {
+                // A missing anchor invalidates the latest checkpoint. Earlier
+                // checkpoints cannot be substituted for it.
+                page.compaction = None;
+            }
+        }
+    }
+
     let mut next = None;
+    let mut count = 0;
     for (index, message) in history.messages.iter().enumerate().skip(start) {
-        if !scope.includes(message) {
+        let archived_task = index < model_start;
+        if !scope.includes(message) || (archived_task && !message.is_task) {
             continue;
         }
-        if page.messages.len() == MESSAGE_LIMIT
-            || (bytes >= TARGET_BYTES && !page.messages.is_empty())
-        {
+        if count == MESSAGE_LIMIT || (bytes >= TARGET_BYTES && count > 0) {
             next = Some(index);
             break;
         }
         reader.seek(SeekFrom::Start(message.offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
-        if !page.messages.is_empty() && bytes.saturating_add(line.len()) > TARGET_BYTES {
+        if count > 0 && bytes.saturating_add(line.len()) > TARGET_BYTES {
             next = Some(index);
             break;
         }
-        page.messages
-            .push(serde_json::from_slice(&line).context("decode indexed history message")?);
+        let record = serde_json::from_slice(&line).context("decode indexed history message")?;
+        if archived_task {
+            page.archived_tasks.push(record);
+        } else {
+            page.messages.push(record);
+        }
+        count += 1;
         bytes = bytes.saturating_add(line.len());
     }
     page.next_cursor = next.map(|position| RestoreCursor {
         position,
         generation,
         scope: scope.clone(),
+        model_start,
     });
     Ok(Some(page))
 }

@@ -253,7 +253,10 @@ type ToolBudgetHealth = {
   仅第一页返回最新的压缩检查点。写入转录本或宿主重启后，游标失效。
   收到 `CONFLICT` 时，运行时丢弃已读取的页面并从头重试一次。
   会话不存在时返回 `NOT_FOUND`。
-  默认读取完整转录本。`scope: { kind: "parent" }` 只读取顶层记录和最新检查点。
+  默认读取完整转录本。`scope: { kind: "parent" }` 读取所有顶层记录和最新检查点。
+  Sidecar 使用 `scope: { kind: "model" }` 从最新检查点附近恢复，保留跨越该位置的工具组所需的助手消息。
+  更早的 Task 元数据通过 `archivedTasks` 单独传输。缺少锚点时，从头读取顶层历史而不应用检查点。
+  如果 `omittedPrefix` 为 true，且模型消息转换丢弃锚点，sidecar 使用 `kind: "parent"` 重新读取。
   `scope: { kind: "delegation", parentToolCallIds }` 只读取对应 Task 的子记录，
   无检查点。续页须沿用相同的范围和游标，游标位置包含跳过的记录。
 - `session.get`

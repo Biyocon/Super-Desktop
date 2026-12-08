@@ -921,6 +921,12 @@ export type AgentRuntimeOptions = {
   /** Persisted transcript to seed the agent with (session isolation: each
    * session's agent carries only its own history). */
   history?: UiMessage[];
+  /** Task chain metadata from before the model's checkpoint. */
+  archivedTasks?: UiMessage[];
+  /** Fail before launching if a shortened restore cannot apply its checkpoint. */
+  requireCheckpointAnchor?: boolean;
+  /** The current prompt was removed from history at the checkpoint boundary. */
+  checkpointPrompt?: UiMessage;
   /** Delegate transcripts were left in Host storage by the parent restore. */
   archivedDelegationHistory?: boolean;
   /** Latest host-owned checkpoint used only to rebuild model context. */
@@ -1563,6 +1569,12 @@ function estimateVisibleResponseOutputTokens(
   return Math.max(1, Math.ceil(Array.from(visible).length / 4));
 }
 
+export class MissingRestoreCheckpointAnchor extends Error {
+  constructor() {
+    super("Restored compaction checkpoint has no model entry");
+  }
+}
+
 export class DesktopAgentRuntime {
   private agent: Agent;
   private models: Models;
@@ -1747,6 +1759,7 @@ export class DesktopAgentRuntime {
   private terminatingToolCalls = new Set<string>();
   private fullEntries: MessageEntry[];
   private activeCompaction?: ContextCompactionRecord;
+  private readonly leadingCheckpoint?: { id: string; prompt?: UserMessage };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
   private pendingUserMessageId?: string;
@@ -1819,9 +1832,23 @@ export class DesktopAgentRuntime {
     this.models = models;
     const runtimeApiKey = providerRequestKey(this.provider);
 
-    this.transcriptHistory = [...(opts.history ?? [])];
-    this.fullEntries = this.historyToEntries(this.transcriptHistory);
+    const history = opts.history ?? [];
+    this.transcriptHistory = [...(opts.archivedTasks ?? []), ...history];
     this.activeCompaction = opts.compaction;
+    if (opts.checkpointPrompt && opts.compaction) {
+      const entry = this.historyToEntries([opts.checkpointPrompt])[0];
+      this.leadingCheckpoint = {
+        id: opts.compaction.id,
+        prompt: entry?.message.role === "user" ? entry.message : undefined,
+      };
+    }
+    this.fullEntries = this.leadingCheckpoint ? [] : this.historyToEntries(history);
+    if (opts.requireCheckpointAnchor && !this.leadingCheckpoint &&
+      !this.fullEntries.some((entry) => entry.id === opts.compaction?.throughMessageId)) {
+      this.hostCloseUnsubscribe?.();
+      this.streamSink.dispose();
+      throw new MissingRestoreCheckpointAnchor();
+    }
     const chains = rebuildChainsFromTranscript(this.transcriptHistory);
     if (opts.archivedDelegationHistory) {
       for (const chain of chains) chain.archivedReadsPending = true;
@@ -2816,24 +2843,38 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
   ): Entry[] {
     const entries: Entry[] = [...this.fullEntries];
     if (!checkpoint) return entries;
-    const throughIndex = entries.findIndex(
+    const leading = checkpoint.id === this.leadingCheckpoint?.id;
+    const throughIndex = leading ? -1 : entries.findIndex(
       (entry) => entry.id === checkpoint.throughMessageId,
     );
-    if (throughIndex < 0) return entries;
+    if (throughIndex < 0 && !leading) return entries;
+    const retainedTail = retainedTailForContext(checkpoint.retainedTail, checkpoint.details) ?? [];
+    const repeatedPrompt = leading ? this.leadingCheckpoint?.prompt : undefined;
+    if (repeatedPrompt !== undefined) {
+      const blocks = (content: UserMessage["content"]) =>
+        typeof content === "string" ? [{ type: "text", text: content }] : content;
+      for (let index = retainedTail.length - 1; index >= 0; index--) {
+        const candidate = retainedTail[index];
+        if (candidate.role !== "user") continue;
+        if (candidate.timestamp >= repeatedPrompt.timestamp &&
+          safeJson(blocks(candidate.content)) === safeJson(blocks(repeatedPrompt.content))) {
+          retainedTail.splice(index, 1);
+        }
+        break;
+      }
+    }
     const compactionEntry: CompactionEntry = {
       type: "compaction",
       id: checkpoint.id,
       seq: throughIndex + 1,
-      parentId: checkpoint.throughMessageId,
+      parentId: leading ? null : checkpoint.throughMessageId,
       timestamp: timestampMs(checkpoint.createdAt),
       summary: checkpoint.summary,
       tokensBefore: checkpoint.tokensBefore,
       // pi 0.84 dereferences `retainedTail` unconditionally when it finds a
       // previous compaction entry, so a checkpoint restored without a usable
       // tail has to read as empty rather than absent.
-      retainedTail:
-        retainedTailForContext(checkpoint.retainedTail, checkpoint.details) ??
-        [],
+      retainedTail,
       details: toJsonValue(checkpoint.details),
       // Desktop-owned checkpoints are not pi extension-hook compactions.
       fromHook: false,

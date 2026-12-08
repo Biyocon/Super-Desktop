@@ -42,6 +42,7 @@ let stderr = "";
 const pending = new Map();
 const events = [];
 const restoreCalls = [];
+const restoreReplies = [];
 let beforeRestorePage;
 const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 function rpc(method, params) {
@@ -70,7 +71,7 @@ async function sendDelivery(sourceSessionId, sessionId, kind, notifyOnCompletion
   })).message;
 }
 let provider;
-async function runTurn(sessionId, content, delivery, expectedError = false) {
+async function runTurn(sessionId, content, delivery, expectedError = false, beforePrompt) {
   const resolved = await resolveSessionMessageInput(host, {
     sessionId, content, ...(delivery ? { sessionMessageId: delivery.id } : {}),
   });
@@ -79,6 +80,7 @@ async function runTurn(sessionId, content, delivery, expectedError = false) {
   });
   const user = uiMessage("user", resolved?.content ?? content);
   await host.call("session.appendMessage", { sessionId, turnId: turn.turnId, message: user });
+  await beforePrompt?.(user);
   const before = requests.length;
   await rpc("agent.prompt", {
     sessionId, turnId: turn.turnId, userMessageId: user.id, content: user.content,
@@ -136,6 +138,9 @@ try {
         if (method === "session.restoreContext") {
           restoreCalls.push(params);
           await beforeRestorePage?.(params);
+          const result = await host.call(method, params);
+          restoreReplies.push({ id: params.id, ...result });
+          return result;
         }
         return host.call(method, params);
       };
@@ -204,6 +209,7 @@ try {
   await host.call("session.appendCompaction", { sessionId: reopened, compaction: checkpoint });
   await rpc("agent.disposeSession", { sessionId: reopened });
   const firstRestoreCall = restoreCalls.length;
+  const firstRestoreReply = restoreReplies.length;
   beforeRestorePage = async ({ id, cursor }) => {
     if (id !== reopened || !cursor) return;
     beforeRestorePage = undefined;
@@ -219,8 +225,12 @@ try {
   assert.doesNotMatch(compactedPayload, /previous-checkpoint-summary|restore-fixture-000/);
   assert.match(compactedPayload, /restore-fixture-069/);
   assert.equal(compactedPayload.split(retryPrompt).length - 1, 1);
-  assert.deepEqual(restoreCalls.slice(firstRestoreCall).map(({ cursor }) => cursor?.position), [undefined, 32, undefined, 32, 64]);
-  console.log("PASS E2E-SESSION-context-restore: retry after checkpoint write keeps the latest summary and tail");
+  assert.deepEqual(restoreCalls.slice(firstRestoreCall).map(({ cursor }) => cursor?.position), [undefined, 71, undefined, 71]);
+  const checkpointReplies = restoreReplies.slice(firstRestoreReply);
+  assert.equal(checkpointReplies[0].omittedPrefix, true);
+  assert.deepEqual(checkpointReplies.at(-1).messages.map(({ content }) => content), [responseText, retryPrompt]);
+  assert.ok(checkpointReplies.every(({ messages }) => messages.every(({ id }) => id !== history[0].id)));
+  console.log("PASS E2E-SESSION-context-restore: checkpoint skips the old prefix and retries with the new summary");
 
   await rpc("sidecar.configure", { foregroundSessionId: reopened });
   const oldRuntime = (await rpc("agent.testRuntimeIdentity", { sessionId: reopened })).runtimeId;
@@ -254,6 +264,67 @@ try {
   assert.match(resumedPayload, /Continue using the latest summary/);
   assert.doesNotMatch(resumedPayload, /restore-fixture-000/);
   console.log("PASS E2E-SESSION-idle-runtime: active and visible sessions stay resident, and a released session restores its summary and tail");
+
+  for (const projectedAnchor of [false, true]) {
+    const fallback = await createSession("Restore an unusable checkpoint");
+    const rows = history.slice(0, 38).map(({ role, content }) => uiMessage(role, content));
+    const blank = uiMessage("assistant", "");
+    await host.call("session.replaceMessages", { sessionId: fallback, messages: [...rows, blank] });
+    await host.call("session.appendCompaction", {
+      sessionId: fallback,
+      compaction: { ...checkpoint, id: randomUUID(), throughMessageId: rows[30].id },
+    });
+    await host.call("session.appendCompaction", {
+      sessionId: fallback,
+      compaction: { ...checkpoint, id: randomUUID(), summary: "unusable-checkpoint-summary",
+        throughMessageId: projectedAnchor ? blank.id : randomUUID() },
+    });
+    await runTurn(fallback, `Continue with unusable checkpoint ${projectedAnchor}`);
+    const payload = JSON.stringify(requests.at(-1).messages);
+    assert.match(payload, /restore-fixture-000/);
+    assert.match(payload, /restore-fixture-037/);
+    assert.doesNotMatch(payload, /unusable-checkpoint-summary|previous-checkpoint-summary/);
+    const calls = restoreCalls.filter(({ id }) => id === fallback);
+    assert.equal(calls.some(({ scope }) => scope.kind === "parent"), projectedAnchor);
+  }
+  console.log("PASS E2E-SESSION-context-restore: missing and unusable anchors keep all history and ignore older summaries");
+
+  const leading = await createSession("Checkpoint at the current prompt");
+  await host.call("session.replaceMessages", {
+    sessionId: leading, messages: [uiMessage("user", "already summarized context")],
+  });
+  const leadingPrompt = "Current checkpoint prompt";
+  await runTurn(leading, leadingPrompt, undefined, false, (user) => host.call("session.appendCompaction", {
+    sessionId: leading,
+    compaction: { ...checkpoint, id: randomUUID(), throughMessageId: user.id, summary: "checkpoint-at-current-prompt",
+      retainedTail: [{ role: "user", timestamp: Date.parse(user.createdAt), content: user.content }] },
+  }));
+  const leadingPayload = JSON.stringify(requests.at(-1).messages);
+  assert.match(leadingPayload, /checkpoint-at-current-prompt/);
+  assert.doesNotMatch(leadingPayload, /already summarized context/);
+  assert.equal(leadingPayload.split(leadingPrompt).length - 1, 1);
+  console.log("PASS E2E-SESSION-context-restore: checkpoint on the current prompt keeps it exactly once");
+
+  const toolBoundary = await createSession("Checkpoint in a tool group");
+  const carrier = uiMessage("assistant", "");
+  const toolRow = () => ({
+    ...uiMessage("tool", ""), toolName: "Read", toolCallId: randomUUID(),
+    toolArgs: { path: "fixture.txt" }, toolResult: { text: "result" }, toolStatus: "success",
+  });
+  const firstTool = toolRow();
+  const secondTool = toolRow();
+  const allToolRows = [uiMessage("user", "older tool prompt"), carrier, firstTool, secondTool];
+  await host.call("session.replaceMessages", { sessionId: toolBoundary, messages: allToolRows });
+  await host.call("session.appendCompaction", {
+    sessionId: toolBoundary,
+    compaction: { ...checkpoint, id: randomUUID(), throughMessageId: firstTool.id },
+  });
+  const toolPage = await host.call("session.restoreContext", { id: toolBoundary, scope: { kind: "model" } });
+  assert.equal(toolPage.omittedPrefix, true);
+  assert.deepEqual(toolPage.messages.map(({ id }) => id), [carrier.id, firstTool.id, secondTool.id]);
+  const storedToolTranscript = (await host.call("session.get", { id: toolBoundary })).session.messages;
+  assert.deepEqual(storedToolTranscript.map(({ id }) => id), allToolRows.map(({ id }) => id));
+  console.log("PASS E2E-SESSION-context-restore: scope keeps the tool carrier and preserves the stored transcript");
 } finally {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   lines?.close();

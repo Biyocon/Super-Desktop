@@ -15,6 +15,7 @@ import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
   DesktopAgentRuntime,
+  MissingRestoreCheckpointAnchor,
   type PluginToolDef,
   type RuntimePrompt,
   type RuntimePromptAttachment,
@@ -252,53 +253,68 @@ async function runtimeFor(
     return reusable;
   }
 
-  const { messages, compaction } = await restoreSessionContext(hostProxy, sessionId, { kind: "parent" });
-  let history = await hydrateAttachmentHistory(messages, {
-    scratchDir: params.scratchDir,
-    projectPath: params.projectPath,
-    attachmentsDir: params.attachmentsDir,
-    supportsVision: visionFromModelConfig(params.provider.modelConfig),
-  });
-  if (currentPrompt !== undefined) {
-    const last = history.at(-1);
-    if (
-      last?.role === "user" &&
-      ((params.userMessageId && last.id === params.userMessageId) ||
-        (!params.userMessageId && last.content === currentPrompt))
-    ) {
-      history = history.slice(0, -1);
+  const restoreRuntime = async (kind: "model" | "parent") => {
+    const { messages, archivedTasks, omittedPrefix, compaction } =
+      await restoreSessionContext(hostProxy, sessionId, { kind });
+    let history = await hydrateAttachmentHistory(messages, {
+      scratchDir: params.scratchDir,
+      projectPath: params.projectPath,
+      attachmentsDir: params.attachmentsDir,
+      supportsVision: visionFromModelConfig(params.provider.modelConfig),
+    });
+    let checkpointPrompt: typeof history[number] | undefined;
+    if (currentPrompt !== undefined) {
+      const last = history.at(-1);
+      if (
+        last?.role === "user" &&
+        ((params.userMessageId && last.id === params.userMessageId) ||
+          (!params.userMessageId && last.content === currentPrompt))
+      ) {
+        if (last.id === compaction?.throughMessageId) checkpointPrompt = last;
+        history = history.slice(0, -1);
+      }
     }
+    if (conductor.owns(sessionId)) throw Object.assign(new Error("CONDUCTOR_SESSION_BUSY"), { errorCode: "CONDUCTOR_SESSION_BUSY" });
+    return new DesktopAgentRuntime({
+      host: hostProxy,
+      sessionId,
+      mode,
+      turnId: params.turnId,
+      provider,
+      commandShell: params.commandShell,
+      thinkingLevel,
+      infiniteProviderRetry: params.infiniteProviderRetry === true,
+      history,
+      archivedTasks,
+      requireCheckpointAnchor: omittedPrefix,
+      checkpointPrompt,
+      archivedDelegationHistory: true,
+      compaction,
+      compactionSettings: params.compactionSettings,
+      pluginTools,
+      pluginSkills,
+      trustedExtensions,
+      subagents,
+      subagentProviders,
+      subagentModelKeys,
+      projectPath: params.projectPath,
+      customSystemPrompt: params.customSystemPrompt,
+      projectInstructions: params.projectInstructions,
+      projectMemory: params.projectMemory,
+      scratchDir:
+        typeof params.scratchDir === "string" && params.scratchDir
+          ? params.scratchDir
+          : undefined,
+      onEvent: (envelope: AgentEventEnvelope) => notify("agent.event", envelope),
+    });
+  };
+  let runtime: DesktopAgentRuntime;
+  try {
+    runtime = await restoreRuntime("model");
+  } catch (error) {
+    if (!(error instanceof MissingRestoreCheckpointAnchor)) throw error;
+    runtime = await restoreRuntime("parent");
   }
-  if (conductor.owns(sessionId)) throw Object.assign(new Error("CONDUCTOR_SESSION_BUSY"), { errorCode: "CONDUCTOR_SESSION_BUSY" });
-  const runtime = new DesktopAgentRuntime({
-    host: hostProxy,
-    sessionId,
-    mode,
-    turnId: params.turnId,
-    provider,
-    commandShell: params.commandShell,
-    thinkingLevel,
-    infiniteProviderRetry: params.infiniteProviderRetry === true,
-    history,
-    archivedDelegationHistory: true,
-    compaction,
-    compactionSettings: params.compactionSettings,
-    pluginTools,
-    pluginSkills,
-    trustedExtensions,
-    subagents,
-    subagentProviders,
-    subagentModelKeys,
-    projectPath: params.projectPath,
-    customSystemPrompt: params.customSystemPrompt,
-    projectInstructions: params.projectInstructions,
-    projectMemory: params.projectMemory,
-    scratchDir:
-      typeof params.scratchDir === "string" && params.scratchDir
-        ? params.scratchDir
-        : undefined,
-    onEvent: (envelope: AgentEventEnvelope) => notify("agent.event", envelope),
-  });
   runtimes.set(sessionId, runtime);
   if (trustedExtensions.length > 0 || provider.extensionAgentKey) extensionRuntimes.add(runtime);
   // Load failures are diagnostics, never a failed prompt (spec 16 §4.4).

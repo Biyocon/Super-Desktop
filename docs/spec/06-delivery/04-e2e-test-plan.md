@@ -12819,8 +12819,13 @@ are withdrawn with ADR 0165.
 
 - **Steps**: Reopen a 70-message conversation after a Host restart. Then recreate
   the session runtime and append a checkpoint between two restore pages.
+  Repeat with missing and empty anchors, and with a checkpoint anchored on the
+  just-persisted prompt.
 - **Expected**: The model receives ordered history and one copy of the current
-  prompt. On a stale cursor, the runtime retries with the new summary and tail.
+  prompt. The sidecar skips the compacted prefix and retries a stale cursor
+  with the new summary and tail. A missing or unprojectable anchor restores
+  all parent messages. A checkpoint on the current prompt retains its summary
+  and the prompt appears once.
 - **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
   with a loopback provider.
 

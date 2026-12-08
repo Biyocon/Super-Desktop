@@ -306,7 +306,10 @@ try {
   const oldTask = {
     id: "old-task", role: "tool", content: "", createdAt: "2026-09-21T00:00:00.000Z", toolName: "Task", toolCallId: "old-task",
     toolArgs: { agent: "explorer", task: "Inspect the fixture." }, toolStatus: "success",
-    toolResult: { details: { delegationId: "old-delegation", status: "completed", modelId: "parent" } },
+    toolResult: {
+      content: [{ type: "text", text: "Archived parent Task result body" }],
+      details: { delegationId: "old-delegation", status: "completed", modelId: "parent" },
+    },
   };
   const lastReport = "Archived fixture inspected at the end";
   const oldRows = Array.from({ length: 34 }, (_, index) => ({
@@ -314,11 +317,20 @@ try {
     status: "complete", createdAt: "2026-09-21T00:00:01.000Z",
     parentToolCallId: "old-task", agentName: "explorer", providerId: "fixture", modelId: "parent",
   }));
+  const parentAnchor = {
+    id: "parent-checkpoint-anchor", role: "assistant", status: "complete", content: "Task report was received",
+    createdAt: "2026-09-21T00:00:02.000Z",
+  };
   await archiveHost.call("session.replaceMessages", {
     sessionId: reopened,
     messages: [oldTask, ...oldRows.slice(0, 10), {
       ...oldRows[0], id: "wrong-child", content: "Unrelated subagent report", parentToolCallId: "another-task",
-    }, ...oldRows.slice(10)],
+    }, ...oldRows.slice(10), parentAnchor],
+  });
+  await archiveHost.call("session.appendCompaction", {
+    sessionId: reopened,
+    compaction: { id: "archive-checkpoint", summary: "The archived delegation completed.",
+      throughMessageId: parentAnchor.id, createdAt: parentAnchor.createdAt, tokensBefore: 100 },
   });
   await archiveHost.call("session.replaceMessages", {
     sessionId: overBudget,
@@ -336,9 +348,13 @@ try {
     bindings: { "fixture/private": { ...model("parent"), id: "private-account", headers: { "x-fixture-account": "private-account" } } },
   });
   const archivedCalls = archiveRequests.filter((call) => call.id === reopened);
-  assert.deepEqual(archivedCalls.map((call) => call.scope.kind), ["parent", "delegation", "delegation"]);
+  assert.deepEqual(archivedCalls.map((call) => call.scope.kind), ["model", "delegation", "delegation"]);
   const parentProjection = await archiveHost.call("session.restoreContext", archivedCalls[0]);
-  assert.deepEqual(parentProjection.messages.map((message) => message.id), ["old-task"]);
+  assert.deepEqual(parentProjection.messages.map((message) => message.id), [parentAnchor.id]);
+  assert.deepEqual(parentProjection.archivedTasks.map((message) => message.id), ["old-task"]);
+  assert.equal(parentProjection.archivedTasks[0].content, "");
+  assert.equal(parentProjection.archivedTasks[0].toolResult.content, undefined);
+  assert.equal(parentProjection.omittedPrefix, true);
   assert.deepEqual(archivedCalls.slice(1).map((call) => call.scope.parentToolCallIds), [["old-task"], ["old-task"]]);
   assert.ok(archivedCalls[2].cursor.position > 32, "the cursor progresses past unrelated rows");
   const validContinuation = await archiveHost.call("session.restoreContext", archivedCalls[2]);

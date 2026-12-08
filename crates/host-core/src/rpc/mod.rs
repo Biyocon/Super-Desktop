@@ -2422,8 +2422,15 @@ async fn handle_request(
                 .into_iter()
                 .map(sessions::record_to_ui)
                 .collect();
+            let archived_tasks: Vec<_> = page
+                .archived_tasks
+                .into_iter()
+                .map(sessions::archived_task_index)
+                .collect();
             Ok(json!({
                 "messages": messages,
+                "archivedTasks": archived_tasks,
+                "omittedPrefix": page.omitted_prefix,
                 "compaction": page.compaction,
                 "nextCursor": page.next_cursor,
             }))
