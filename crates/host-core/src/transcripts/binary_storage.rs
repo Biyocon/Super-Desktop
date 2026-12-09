@@ -1,7 +1,7 @@
-//! Read the upstream lossless tool-image representation from Host files.
+//! Reversible storage-private encoding for tool images in Host files.
 use anyhow::{anyhow, Result};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -22,51 +22,51 @@ fn may_be_encoded(text: &str) -> bool {
     text.contains(r#""binaryStorage""#) || text.contains(r"\u")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Key {
     Field(String),
     Index(usize),
 }
 type Path = Vec<Key>;
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ref {
     path: Path,
     image: usize,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Escape {
     at: usize,
     raw: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImagePart {
     image: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     escapes: Vec<Escape>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MirrorPart {
     text: usize,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Part {
     Literal(String),
     Image(ImagePart),
     Mirror(MirrorPart),
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Text {
     path: Path,
     parts: Vec<Part>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     version: u32,
@@ -314,6 +314,128 @@ fn tokens(text: &str) -> Result<Vec<Token>> {
     scanner.value(Vec::new())?;
     Ok(scanner.out)
 }
+fn image_part(text: &str, token: &Token, image: usize) -> ImagePart {
+    let bytes = &text.as_bytes()[token.start + 1..token.end - 1];
+    let mut pos = 0;
+    let mut index = 0;
+    let mut escapes = Vec::new();
+    while pos < bytes.len() {
+        if bytes[pos] == b'\\' {
+            let size = if bytes[pos + 1] == b'u' { 6 } else { 2 };
+            escapes.push(Escape {
+                at: index,
+                raw: String::from_utf8(bytes[pos..pos + size].to_vec()).expect("ASCII JSON escape"),
+            });
+            pos += size;
+        } else {
+            pos += 1;
+        }
+        index += 1;
+    }
+    ImagePart { image, escapes }
+}
+fn index_of(data: &mut Vec<String>, indexes: &mut HashMap<String, usize>, value: &str) -> usize {
+    if let Some(i) = indexes.get(value) {
+        return *i;
+    }
+    let index = data.len();
+    data.push(value.into());
+    indexes.insert(value.into(), index);
+    index
+}
+
+pub(super) fn encode(mut value: Value) -> Result<Value> {
+    if !value.is_object() {
+        return Ok(value);
+    }
+    if value.get("binaryStorage").is_some() {
+        return Err(invalid("reserved binaryStorage field"));
+    }
+    let mut data = Vec::new();
+    let mut indexes = HashMap::new();
+    let mut refs = Vec::new();
+    let mut texts = Vec::new();
+    for path in image_positions(&value) {
+        if let Some(s) = at(&value, &path)?.as_str().filter(|s| base64(s)) {
+            let image = index_of(&mut data, &mut indexes, s);
+            refs.push(Ref { path, image });
+        }
+    }
+    if refs.is_empty() {
+        return Ok(value);
+    }
+    let mirrors: Vec<_> = mirrors(&value)
+        .into_iter()
+        .filter(|(_, _, parsed)| {
+            image_positions(parsed).iter().any(|path| {
+                at(parsed, path)
+                    .ok()
+                    .and_then(Value::as_str)
+                    .is_some_and(base64)
+            })
+        })
+        .collect();
+    let mut mirror_indexes = HashMap::new();
+    for (index, (_, text, _)) in mirrors.iter().enumerate() {
+        mirror_indexes.entry(text.as_str()).or_insert(index);
+    }
+    for (path, text, parsed) in &mirrors {
+        let images: HashSet<_> = image_positions(parsed).into_iter().collect();
+        let nested: HashMap<_, _> = mirrors_in(parsed);
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for token in tokens(text)? {
+            let part = if images.contains(&token.path) && base64(&token.value) {
+                let image = index_of(&mut data, &mut indexes, &token.value);
+                Part::Image(image_part(text, &token, image))
+            } else if let Some(index) = mirror_indexes.get(token.value.as_str()) {
+                if nested.get(&token.path) != Some(&token.value)
+                    || text[token.start..token.end] != serde_json::to_string(&token.value)?
+                {
+                    continue;
+                }
+                Part::Mirror(MirrorPart { text: *index })
+            } else {
+                continue;
+            };
+            parts.push(Part::Literal(text[start..token.start].into()));
+            parts.push(part);
+            start = token.end;
+        }
+        parts.push(Part::Literal(text[start..].into()));
+        texts.push(Text {
+            path: path.clone(),
+            parts,
+        });
+    }
+    let occurrences = refs.len()
+        + texts
+            .iter()
+            .map(|t| {
+                t.parts
+                    .iter()
+                    .filter(|p| !matches!(p, Part::Literal(_)))
+                    .count()
+            })
+            .sum::<usize>();
+    if occurrences == data.len() {
+        return Ok(value);
+    }
+    for path in refs
+        .iter()
+        .map(|r| &r.path)
+        .chain(texts.iter().map(|t| &t.path))
+    {
+        put(&mut value, path, Value::Null)?;
+    }
+    value["binaryStorage"] = serde_json::to_value(Envelope {
+        version: 1,
+        data,
+        refs,
+        texts,
+    })?;
+    Ok(value)
+}
 fn render(part: &ImagePart, data: &str) -> Result<String> {
     let mut out = String::from("\"");
     let mut start = 0;
@@ -425,7 +547,7 @@ fn restore_texts(envelope: &Envelope) -> Result<Vec<RestoredMirror>> {
         .collect())
 }
 
-fn decode(mut value: Value) -> Result<Value> {
+pub(super) fn decode(mut value: Value) -> Result<Value> {
     let Some(object) = value.as_object_mut() else {
         return Ok(value);
     };
@@ -514,17 +636,52 @@ fn decode(mut value: Value) -> Result<Value> {
     Ok(value)
 }
 
-/// Validate an encoded record before a partial rewrite or when its shallow
-/// index entry could not be decoded. Keep the existing legacy recovery policy.
-pub(super) fn check<T: DeserializeOwned>(text: &str) -> Result<()> {
-    if may_be_encoded(text) {
-        if let Err(error) = read::<T>(text) {
-            if is_corruption(&error) {
-                return Err(error);
+/// Invalid UTF-8 is recoverable in legacy records and incomplete appends.
+pub(super) fn check_bytes(raw: &[u8]) -> Result<()> {
+    match std::str::from_utf8(raw) {
+        Ok(line) => check_line(line),
+        Err(_) => {
+            let lossy = String::from_utf8_lossy(raw);
+            if may_be_encoded(&lossy) && has_storage_key(&lossy) {
+                match serde_json::from_str::<Value>(&lossy) {
+                    Err(error) if error.is_eof() => return Ok(()),
+                    _ => return Err(invalid("invalid UTF-8 in encoded record")),
+                }
             }
+            Ok(())
         }
     }
+}
+
+pub(super) fn check_line(text: &str) -> Result<()> {
+    match validate_line(text) {
+        Err(error) if is_corruption(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn validate_line(text: &str) -> Result<()> {
+    if !may_be_encoded(text) {
+        return Ok(());
+    }
+    let value = parse_line(text)?;
+    if value.get("binaryStorage").is_some() {
+        let decoded = decode(value)?;
+        validate_record(decoded).map_err(|error| invalid(error.to_string()))?;
+    }
     Ok(())
+}
+
+pub(super) fn validate_record(value: Value) -> serde_json::Result<()> {
+    match value.get("type").and_then(Value::as_str) {
+        Some("message") => serde_json::from_value::<super::MessageRecord>(value).map(|_| ()),
+        Some("compaction") => serde_json::from_value::<super::CompactionRecord>(value).map(|_| ()),
+        Some("revision") => serde_json::from_value::<super::RevisionRecord>(value).map(|_| ()),
+        Some("revision_live") => {
+            serde_json::from_value::<super::LiveRevisionRecord>(value).map(|_| ())
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn read<T: DeserializeOwned>(text: &str) -> Result<T> {
@@ -536,17 +693,21 @@ pub(super) fn read_sized<T: DeserializeOwned>(text: &str) -> Result<(T, usize)> 
     read_with_size(text, true)
 }
 
-fn read_with_size<T: DeserializeOwned>(text: &str, measure: bool) -> Result<(T, usize)> {
-    if !may_be_encoded(text) {
-        return Ok((serde_json::from_str(text)?, text.len()));
-    }
-    let value: Value = serde_json::from_str(text).map_err(|error| {
+fn parse_line(text: &str) -> Result<Value> {
+    serde_json::from_str(text).map_err(|error| {
         if !error.is_eof() && has_storage_key(text) {
             invalid(error.to_string())
         } else {
             anyhow!(error)
         }
-    })?;
+    })
+}
+
+fn read_with_size<T: DeserializeOwned>(text: &str, measure: bool) -> Result<(T, usize)> {
+    if !may_be_encoded(text) {
+        return Ok((serde_json::from_str(text)?, text.len()));
+    }
+    let value = parse_line(text)?;
     if value.get("binaryStorage").is_none() {
         return Ok((serde_json::from_str(text)?, text.len()));
     }

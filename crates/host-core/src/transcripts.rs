@@ -33,12 +33,15 @@ use anyhow::{anyhow, Context, Result};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 
+mod binary_integrity;
+mod binary_migration;
 mod binary_storage;
 #[cfg(test)]
 mod binary_storage_tests;
 
 /// Bumped when the line format changes shape incompatibly.
-pub const TRANSCRIPT_SCHEMA: i64 = 1;
+pub const TRANSCRIPT_SCHEMA: i64 = 2;
+const STORAGE_HEADER: &str = r#"{"type":"storage","schema":2}"#;
 
 /// One persisted message: the canonical block array plus promoted fields,
 /// not the flat UiMessage projection (spec 04 §1 "lossless transcripts").
@@ -391,6 +394,7 @@ fn sniff_line_kind(line: &str) -> Option<&'static str> {
                     b"message" => Some("message"),
                     b"compaction" => Some("compaction"),
                     b"session" => Some("session"),
+                    b"storage" => Some("storage"),
                     b"revision" => Some("revision"),
                     b"revision_live" => Some("revision_live"),
                     _ => None,
@@ -512,6 +516,9 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
         if !line.ends_with(b"\n") {
             break;
         }
+        if offset == 0 {
+            binary_migration::check_header(&line)?;
+        }
         let text = transcript_line(&line, path);
         match text.and_then(sniff_line_kind) {
             Some("message") => {
@@ -535,7 +542,7 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
                     if let Ok((id, row)) = indexed {
                         Arc::make_mut(history).record(id, row);
                     } else if let Some(text) = text {
-                        binary_storage::check::<MessageRecord>(text)
+                        binary_storage::check_line(text)
                             .with_context(|| format!("read {}", path.display()))?;
                     }
                 }
@@ -801,16 +808,19 @@ fn transcript_line<'a>(bytes: &'a [u8], path: &Path) -> Option<&'a str> {
 /// multi-megabyte tool result before it can tell what the line is. Writing it
 /// first makes classification a fixed-cost prefix check.
 fn tagged(tag: &str, body: &impl Serialize) -> Result<String> {
-    let value = serde_json::to_value(body)?;
+    let value = binary_storage::encode(serde_json::to_value(body)?)?;
+    tagged_value(tag, value)
+}
+
+fn tagged_value(tag: &str, value: Value) -> Result<String> {
     let object = value
         .as_object()
         .ok_or_else(|| anyhow!("line body must be an object"))?;
-    let body = Value::Object(object.clone()).to_string();
     let head = format!("{{\"type\":{}", Value::String(tag.into()));
-    // `{}` has no fields to append after the discriminator.
     if object.is_empty() {
         return Ok(format!("{head}}}"));
     }
+    let body = serde_json::to_string(object)?;
     Ok(format!("{head},{}", &body[1..]))
 }
 
@@ -876,7 +886,8 @@ pub fn write_inflight(data_dir: &Path, session_id: &str, record: &InflightRecord
     let tmp = path.with_extension("json.tmp");
     {
         let mut file = File::create(&tmp)?;
-        file.write_all(serde_json::to_string(record)?.as_bytes())?;
+        let value = binary_storage::encode(serde_json::to_value(record)?)?;
+        serde_json::to_writer(&mut file, &value)?;
         file.write_all(b"\n")?;
         file.flush()?;
         file.sync_data()?;
@@ -963,32 +974,50 @@ pub fn list_transcript_sessions(data_dir: &Path) -> Result<Vec<String>> {
 }
 
 /// Durable single-line append shared by transcript and revision writers.
-/// `header` is written first when the file does not exist yet.
-fn append_line(path: &Path, header: Option<String>, line: String) -> Result<()> {
+/// A session header carries the metadata needed to rebuild its index.
+fn append_line(path: &Path, session: Option<(&str, String)>, line: String) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let fresh = !path.exists();
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let mut buf = String::new();
-    if fresh {
-        if let Some(header) = header {
-            buf.push_str(&header);
-            buf.push('\n');
+    let header = session
+        .as_ref()
+        .map(|(_, header)| header.as_str())
+        .unwrap_or(STORAGE_HEADER);
+    if binary_migration::prepare(path, Some(header))? {
+        if let Some((id, _)) = session.as_ref() {
+            crate::sessions::invalidate_transcript_layout(id);
         }
-    } else if !ends_with_newline(path)? {
-        // A crash mid-append left a torn tail. `scan_layout` tolerates it on
-        // read, but appending straight after it would fuse the torn bytes and
-        // this record into one invalid line and lose both. Terminate the torn
-        // line first so this record starts on its own line.
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    let verified = metadata
+        .is_file()
+        .then(|| binary_integrity::verify(path, &mut BufReader::new(file.try_clone()?)))
+        .transpose()?;
+    let previous_length = verified
+        .as_ref()
+        .map_or(metadata.len(), |proof| proof.length);
+    let mut buf = String::new();
+    if metadata.is_file() && previous_length == 0 {
+        buf.push_str(header);
+        buf.push('\n');
+    } else if metadata.is_file() && !ends_with_newline(path)? {
+        // Separate interrupted bytes from the new record.
         buf.push('\n');
     }
     buf.push_str(&line);
     buf.push('\n');
+    if let Some(generation) = &verified {
+        generation.ensure_current(&file, path)?;
+    }
     file.write_all(buf.as_bytes())?;
     file.flush()?;
-    // Message durability matches the DB's WAL synchronous=NORMAL guarantees.
     file.sync_data()?;
+    binary_integrity::appended(path, file, previous_length + buf.len() as u64)?;
     Ok(())
 }
 
@@ -1028,7 +1057,7 @@ pub fn append_message(
     let path = transcript_path(data_dir, session_id)?;
     append_line(
         &path,
-        Some(header_line(session_id, session_created_at)?),
+        Some((session_id, header_line(session_id, session_created_at)?)),
         tagged("message", record)?,
     )
     .with_context(|| format!("append transcript {}", path.display()))
@@ -1044,7 +1073,7 @@ pub fn append_compaction(
     let path = transcript_path(data_dir, session_id)?;
     append_line(
         &path,
-        Some(header_line(session_id, session_created_at)?),
+        Some((session_id, header_line(session_id, session_created_at)?)),
         tagged("compaction", record)?,
     )
     .with_context(|| format!("append compaction {}", path.display()))
@@ -1162,10 +1191,15 @@ pub fn read_transcript_window(
     let end = message_limit.map(|limit| message_start.saturating_add(limit));
     let mut message_index = 0usize;
     let mut out = TranscriptRead::default();
+    let mut first = true;
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
+        }
+        if first {
+            binary_migration::check_header(&line)?;
+            first = false;
         }
         let Some(trimmed) = transcript_line(&line, &path) else {
             continue;
@@ -1251,6 +1285,7 @@ pub fn write_transcript_with_compactions(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let original = verified_source(&path)?;
     let tmp = path.with_extension("jsonl.tmp");
     {
         let file = File::create(&tmp)?;
@@ -1268,7 +1303,35 @@ pub fn write_transcript_with_compactions(
         writer.flush()?;
         writer.get_ref().sync_data()?;
     }
-    swap_into_place(&tmp, &path)
+    check_rewrite_source(original, &path)?;
+    swap_into_place(&tmp, &path)?;
+    crate::sessions::invalidate_transcript_layout(session_id);
+    Ok(())
+}
+
+fn verified_source(path: &Path) -> Result<Option<(BufReader<File>, binary_integrity::Generation)>> {
+    let mut reader = match File::open(path) {
+        Ok(file) => BufReader::new(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let generation = binary_integrity::verify(path, &mut reader)?;
+    Ok(Some((reader, generation)))
+}
+
+fn check_rewrite_source(
+    original: Option<(BufReader<File>, binary_integrity::Generation)>,
+    path: &Path,
+) -> Result<()> {
+    if let Some((reader, generation)) = original {
+        generation.ensure_current(reader.get_ref(), path)?;
+    } else {
+        anyhow::ensure!(
+            !path.try_exists()?,
+            "transcript appeared while preparing rewrite"
+        );
+    }
+    Ok(())
 }
 
 /// Swap a fully written temp file over its target, atomically.
@@ -1283,6 +1346,7 @@ pub fn write_transcript_with_compactions(
 /// caller can still recover the newest content by hand.
 fn swap_into_place(tmp: &Path, path: &Path) -> Result<()> {
     fs::rename(tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    binary_integrity::invalidate(path);
     Ok(())
 }
 
@@ -1295,32 +1359,34 @@ fn swap_into_place(tmp: &Path, path: &Path) -> Result<()> {
 /// newest messages the way a full `write_transcript` from a stale snapshot does.
 pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord) -> Result<bool> {
     let path = transcript_path(data_dir, session_id)?;
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    let header = header_line(session_id, &record.created_at)?;
+    if binary_migration::prepare(&path, Some(&header))? {
+        crate::sessions::invalidate_transcript_layout(session_id);
+    }
+    let Some((mut reader, generation)) = verified_source(&path)? else {
+        return Ok(false);
     };
+    reader.seek(SeekFrom::Start(0))?;
     let replacement = tagged("message", record)?;
-    let mut body = String::with_capacity(raw.len() + replacement.len());
+    let mut updated = Vec::new();
+    let mut line = Vec::new();
     let mut replaced = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let is_target = !trimmed.is_empty()
-            && serde_json::from_str::<Value>(trimmed).is_ok_and(|value| {
-                value.get("type").and_then(Value::as_str) == Some("message")
-                    && value.get("id").and_then(Value::as_str) == Some(record.id.as_str())
-            });
-        // A retried append can leave the same id on two lines; keep-last dedupe
-        // means every copy has to carry the new metadata.
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let is_target = std::str::from_utf8(&line).ok().is_some_and(|text| {
+            sniff_line_kind(text) == Some("message")
+                && serde_json::from_str::<Value>(text).is_ok_and(|value| {
+                    value.get("id").and_then(Value::as_str) == Some(record.id.as_str())
+                })
+        });
+        // Keep every physical position, including older copies of a retried id.
         if is_target {
-            binary_storage::check::<MessageRecord>(trimmed)
-                .with_context(|| format!("read {}", path.display()))?;
-            body.push_str(&replacement);
+            updated.extend_from_slice(replacement.as_bytes());
+            updated.push(b'\n');
             replaced = true;
         } else {
-            body.push_str(line);
+            updated.extend_from_slice(&line);
         }
-        body.push('\n');
+        line.clear();
     }
     if !replaced {
         return Ok(false);
@@ -1329,11 +1395,13 @@ pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord)
     {
         let file = File::create(&tmp)?;
         let mut writer = BufWriter::new(file);
-        writer.write_all(body.as_bytes())?;
+        writer.write_all(&updated)?;
         writer.flush()?;
         writer.get_ref().sync_data()?;
     }
+    check_rewrite_source(Some((reader, generation)), &path)?;
     swap_into_place(&tmp, &path)?;
+    crate::sessions::invalidate_transcript_layout(session_id);
     Ok(true)
 }
 
@@ -1519,6 +1587,9 @@ pub fn read_revision(
         if !line.ends_with(b"\n") {
             break;
         }
+        if offset == 0 {
+            binary_migration::check_header(&line)?;
+        }
         if let Some((kind, root, index)) =
             transcript_line(&line, &path).and_then(revision_line_head)
         {
@@ -1569,11 +1640,14 @@ pub fn remove_session_files(data_dir: &Path, session_id: &str) {
     };
     for path in [
         transcript.with_extension("jsonl.tmp"),
+        transcript.with_extension("binary.tmp"),
         transcript,
+        revisions.with_extension("binary.tmp"),
         revisions,
         inflight.with_extension("json.tmp"),
         inflight,
     ] {
+        binary_integrity::invalidate(&path);
         if let Err(error) = fs::remove_file(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(path = %path.display(), %error, "transcript cleanup failed");

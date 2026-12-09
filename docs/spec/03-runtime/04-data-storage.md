@@ -1,4 +1,4 @@
-# 04. Data Storage (Schema v19)
+# 04. Data Storage (Schema v20)
 
 ## 0. Ownership decision
 
@@ -262,6 +262,17 @@ Rules:
   complete row with invalid references or an unsupported storage version
   fails explicitly. Model restore pages account for expanded record size.
   Reads do not rewrite the files.
+  On a profile upgrade, Host verifies a schema v19 SQLite backup before
+  stamping v20. This version prevents older Super-Desktop builds from opening
+  the upgraded profile. Startup leaves transcript files alone. On the first
+  write to a legacy transcript or revision archive, Host validates and
+  converts it through an atomic sibling-file replacement. It preserves
+  unknown records and interrupted bytes. New and rewritten files use
+  transcript schema 2. Host verifies the file generation before mutation and
+  reuses that verification during ordinary owned appends. Each encoded record
+  stores one copy of each image. Rolling back to a build that supports up to
+  v19 requires the complete pre-upgrade profile, including the transcript
+  files and SQLite database.
 - A `revision_live` line is meaningful only while its branch is the live
   transcript suffix. Three writers keep that true: `archive_live_branch`
   (revision switch) and `archive_discarded_regenerate_branch` (regenerate,

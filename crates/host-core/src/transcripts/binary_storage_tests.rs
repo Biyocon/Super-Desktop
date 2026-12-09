@@ -254,3 +254,141 @@ fn restore_pages_account_for_repeated_decoded_payloads() {
     assert_eq!(second.messages[0].id, "m1");
     assert!(second.next_cursor.is_none());
 }
+
+#[test]
+fn rust_encoder_round_trips_the_javascript_fixtures() {
+    for fixture in [GOLDEN, NESTED] {
+        let (original, _) = goldens(fixture);
+        let encoded = binary_storage::encode(original.clone()).unwrap();
+        assert_eq!(encoded["binaryStorage"]["data"], json!(["A/B="]));
+        assert_eq!(encoded.to_string().matches("A/B=").count(), 1);
+        assert_eq!(binary_storage::decode(encoded).unwrap(), original);
+    }
+}
+
+#[test]
+fn first_mutation_converts_legacy_transcripts_and_keeps_interrupted_bytes() {
+    let dir = tempdir().unwrap();
+    let data = dir.path();
+    let id = "convert";
+    fs::create_dir(base_dir(data)).unwrap();
+    let path = transcript_path(data, id).unwrap();
+    let (original, _) = tool_row();
+    let header = json!({"type": "session", "schema": 1, "sessionId": id, "createdAt": CREATED});
+    let following = br#"{"type":"message","id":"interrupted","blocks":[{"type":"text","text":""#;
+    let interrupted = [following.as_slice(), &[0xe2, 0x82]].concat();
+    let untouched = format!("{header}\n{original}\n").into_bytes();
+    fs::write(&path, [untouched, interrupted.clone()].concat()).unwrap();
+    let starting = read_transcript(data, id).unwrap();
+    assert_eq!(starting[0].blocks, original["blocks"]);
+    assert!(fs::read(&path).unwrap().ends_with(&interrupted));
+
+    let mut next = starting[0].clone();
+    next.id = "next".into();
+    append_message(data, id, CREATED, &next).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let lines: Vec<_> = bytes.split(|byte| *byte == b'\n').collect();
+    let new_header: Value = serde_json::from_slice(lines[0]).unwrap();
+    assert_eq!(new_header["schema"], 2);
+    assert_eq!(new_header["createdAt"], CREATED);
+    for line in [lines[1], lines[3]] {
+        assert_eq!(String::from_utf8_lossy(line).matches("A/B=").count(), 1);
+    }
+    assert_eq!(lines[2], &interrupted);
+    let restored = read_transcript(data, id).unwrap();
+    assert_eq!(restored[0].blocks, original["blocks"]);
+    assert_eq!(restored[1].blocks, original["blocks"]);
+
+    next.id = "tool-image".into();
+    next.meta = Some(json!({"status": "complete"}));
+    assert!(update_message(data, id, &next).unwrap());
+    let updated = fs::read(&path).unwrap();
+    assert_eq!(
+        updated.split(|byte| *byte == b'\n').nth(2),
+        Some(interrupted.as_slice())
+    );
+    assert_eq!(read_transcript(data, id).unwrap()[0].meta, next.meta);
+}
+
+#[test]
+fn same_length_corruption_invalidates_the_append_proof() {
+    let dir = tempdir().unwrap();
+    let data = dir.path();
+    let id = "changed";
+    let path = transcript_path(data, id).unwrap();
+    let (original, _) = tool_row();
+    let mut record: MessageRecord = serde_json::from_value(original).unwrap();
+    append_message(data, id, CREATED, &record).unwrap();
+    let verified = binary_integrity::scan_count(&path);
+    record.id = "second".into();
+    append_message(data, id, CREATED, &record).unwrap();
+    assert_eq!(binary_integrity::scan_count(&path), verified);
+    let raw = fs::read_to_string(&path).unwrap();
+    let corrupt = raw.replacen("\"version\":1", "\"version\":9", 1);
+    assert_ne!(raw, corrupt);
+    assert_eq!(raw.len(), corrupt.len());
+    fs::write(&path, &corrupt).unwrap();
+
+    record.id = "third".into();
+    for result in [
+        append_message(data, id, CREATED, &record),
+        write_transcript(data, id, CREATED, &[record.clone()]),
+        update_message(data, id, &record).map(|_| ()),
+    ] {
+        let failure = result.unwrap_err();
+        assert!(binary_storage::is_corruption(&failure), "{failure:#}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+    }
+}
+
+#[test]
+fn writing_revisions_and_inflight_checkpoints_encodes_images_once() {
+    let dir = tempdir().unwrap();
+    let data = dir.path();
+    let id = "side-files";
+    let (original, _) = tool_row();
+    let record: MessageRecord = serde_json::from_value(original.clone()).unwrap();
+    let revision = RevisionRecord {
+        root_user_id: "root".into(),
+        revision_index: 1,
+        created_at: CREATED.into(),
+        messages: vec![record.clone()],
+        turns: HashMap::new(),
+    };
+    fs::create_dir(base_dir(data)).unwrap();
+    let archive = revisions_path(data, id).unwrap();
+    fs::write(
+        &archive,
+        tagged_value("revision", serde_json::to_value(&revision).unwrap()).unwrap() + "\n",
+    )
+    .unwrap();
+    let mut second = revision.clone();
+    second.revision_index = 2;
+    append_revision(data, id, &second).unwrap();
+    let raw = fs::read_to_string(&archive).unwrap();
+    assert_eq!(raw.lines().next(), Some(STORAGE_HEADER));
+    assert_eq!(raw.matches("A/B=").count(), 2);
+    for index in [1, 2] {
+        let Some(RevisionPayload::Stored(restored)) =
+            read_revision(data, id, "root", index).unwrap()
+        else {
+            panic!("archived revision not restored");
+        };
+        assert_eq!(restored.messages[0].blocks, original["blocks"]);
+    }
+
+    let inflight = InflightRecord {
+        schema: INFLIGHT_SCHEMA,
+        session_id: id.into(),
+        turn_id: None,
+        saved_at: CREATED.into(),
+        message: record,
+    };
+    write_inflight(data, id, &inflight).unwrap();
+    let text = fs::read_to_string(inflight_path(data, id).unwrap()).unwrap();
+    assert_eq!(text.matches("A/B=").count(), 1);
+    assert_eq!(
+        read_inflight(data, id).unwrap().unwrap().message.blocks,
+        original["blocks"]
+    );
+}

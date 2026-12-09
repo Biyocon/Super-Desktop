@@ -12,6 +12,7 @@ import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Host, resolveHostBinary } from "./e2e/host.mjs";
 
@@ -212,8 +213,47 @@ try {
     },
   ].map((line) => JSON.stringify(line) + "\n").join("");
   writeFileSync(archive, fixture);
+  const legacySession = await createSession("Migrate an existing tool image transcript");
+  const legacyArchive = join(dataDir, "sessions", legacySession + ".jsonl");
+  const legacyFixture = [
+    { type: "session", schema: 1, sessionId: legacySession, createdAt: stamp },
+    {
+      type: "message", id: "legacy-image", role: "tool", createdAt: stamp, toolName: "Screenshot",
+      blocks: [{ type: "tool_call", callId: "legacy", result: original.toolResult, text: original.content }],
+    },
+  ].map((line) => JSON.stringify(line) + "\n").join("");
+  writeFileSync(legacyArchive, legacyFixture);
   await host.stop();
+  const priorDb = new DatabaseSync(join(dataDir, "pi.sqlite"));
+  priorDb.exec("PRAGMA user_version=19");
+  priorDb.close();
   await host.start(11);
+  const priorBackup = new DatabaseSync(join(dataDir, "pi.sqlite.v19.bak"), { readOnly: true });
+  assert.equal(priorBackup.prepare("PRAGMA user_version").get().user_version, 19);
+  assert.equal(priorBackup.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  priorBackup.close();
+  assert.equal(readFileSync(legacyArchive, "utf8"), legacyFixture);
+  const legacyRead = await host.call("session.historyPage", { id: legacySession, messageLimit: 5 });
+  assert.equal(legacyRead.messages[0].content, original.content);
+  const nextImage = {
+    ...uiMessage("tool", original.content), toolName: "Screenshot", toolCallId: "next",
+    toolResult: original.toolResult, toolStatus: "success",
+  };
+  await host.call("session.appendMessage", { sessionId: legacySession, message: nextImage });
+  const converted = readFileSync(legacyArchive, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+  assert.equal(converted[0].schema, 2);
+  assert.equal(converted.length, 3);
+  for (const row of converted.slice(1)) {
+    assert.deepEqual(row.binaryStorage.data, ["A/B="]);
+    assert.equal(JSON.stringify(row).split("A/B=").length - 1, 1);
+  }
+  const upgradedRead = await host.call("session.historyPage", { id: legacySession, messageLimit: 5 });
+  assert.deepEqual(upgradedRead.messages.map(({ id }) => id), ["legacy-image", nextImage.id]);
+  for (const message of upgradedRead.messages) {
+    assert.equal(message.content, original.content);
+    assert.deepEqual(message.toolResult, original.toolResult);
+  }
+  console.log("PASS E2E-SESSION-upstream-tool-images: v19 backup and first-write conversion keep both images and their exact text");
   const reopenedImages = await host.call("session.get", { id: imageSession, messageLimit: 1 });
   const imageHistory = await host.call("session.historyPage", { id: imageSession, messageLimit: 1 });
   const imageContext = await host.call("session.restoreContext", { id: imageSession, scope: { kind: "model" } });

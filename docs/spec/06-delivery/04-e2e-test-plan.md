@@ -12835,6 +12835,10 @@ are withdrawn with ADR 0165.
   its recent messages, a history page, and the model restore page.
 - **Expected**: All three reads return the complete tool result and exact
   original JSON text. The persisted transcript stays byte-for-byte unchanged.
+  Also boot on a v19 database with a legacy transcript. Confirm the verified
+  v19 backup and the unchanged legacy bytes before the first append. After
+  the append, confirm the header upgrade and one copy of each image per row,
+  then read the exact image and text for both records through history paging.
 - **Command**: `pnpm test:e2e:session-completion`.
 
 #### E2E-SESSION-live-compaction
