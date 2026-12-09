@@ -255,6 +255,13 @@ Rules:
   the writer separates the damaged line from a new record.
   The revision archive also skips damaged lines so earlier and later snapshots
   can still be restored independently.
+- Host readers accept upstream `binaryStorage` v1 in message, compaction,
+  archived revision, and in-flight records. Image fields and exact result
+  mirrors are expanded before returning records. Plain and encoded rows can
+  coexist. Recovery still skips an incomplete append, while a selected
+  complete row with invalid references or an unsupported storage version
+  fails explicitly. Model restore pages account for expanded record size.
+  Reads do not rewrite the files.
 - A `revision_live` line is meaningful only while its branch is the live
   transcript suffix. Three writers keep that true: `archive_live_branch`
   (revision switch) and `archive_discarded_regenerate_branch` (regenerate,

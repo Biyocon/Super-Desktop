@@ -12829,6 +12829,14 @@ are withdrawn with ADR 0165.
 - **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
   with a loopback provider.
 
+#### E2E-SESSION-upstream-tool-images
+
+- **Steps**: Open an upstream image transcript after a Host restart. Request
+  its recent messages, a history page, and the model restore page.
+- **Expected**: All three reads return the complete tool result and exact
+  original JSON text. The persisted transcript stays byte-for-byte unchanged.
+- **Command**: `pnpm test:e2e:session-completion`.
+
 #### E2E-SESSION-live-compaction
 
 - **Steps**: Open a long conversation, request manual compaction through the

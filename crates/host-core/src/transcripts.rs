@@ -33,6 +33,10 @@ use anyhow::{anyhow, Context, Result};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 
+mod binary_storage;
+#[cfg(test)]
+mod binary_storage_tests;
+
 /// Bumped when the line format changes shape incompatibly.
 pub const TRANSCRIPT_SCHEMA: i64 = 1;
 
@@ -327,7 +331,7 @@ pub fn read_tool_call(
                     .iter()
                     .any(|block| block.call_id.as_deref() == Some(call_id))
         }) {
-            return Ok(Some(serde_json::from_str(&line)?));
+            return Ok(Some(binary_storage::read(&line)?));
         }
     }
     Ok(None)
@@ -530,6 +534,9 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
                     });
                     if let Ok((id, row)) = indexed {
                         Arc::make_mut(history).record(id, row);
+                    } else if let Some(text) = text {
+                        binary_storage::check::<MessageRecord>(text)
+                            .with_context(|| format!("read {}", path.display()))?;
                     }
                 }
             }
@@ -600,7 +607,8 @@ pub(crate) fn read_history_page(
         reader.seek(SeekFrom::Start(message.offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
-        messages.push(serde_json::from_slice(&line).context("decode indexed history message")?);
+        let text = std::str::from_utf8(&line).context("read indexed history message")?;
+        messages.push(binary_storage::read(text).context("decode indexed history message")?);
     }
     Ok((messages, start > 0))
 }
@@ -692,10 +700,17 @@ pub(crate) fn read_restore_page(
             reader.seek(SeekFrom::Start(offset))?;
             line.clear();
             reader.read_until(b'\n', &mut line)?;
-            if let Ok(checkpoint) = serde_json::from_slice::<CompactionRecord>(&line) {
-                bytes = line.len();
-                page.compaction = Some(checkpoint);
-                break;
+            let Some(text) = transcript_line(&line, &path) else {
+                continue;
+            };
+            match binary_storage::read_sized::<CompactionRecord>(text) {
+                Ok((checkpoint, size)) => {
+                    bytes = size.max(line.len());
+                    page.compaction = Some(checkpoint);
+                    break;
+                }
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
+                Err(_) => continue,
             }
         }
     }
@@ -740,18 +755,24 @@ pub(crate) fn read_restore_page(
         reader.seek(SeekFrom::Start(message.offset))?;
         line.clear();
         reader.read_until(b'\n', &mut line)?;
+        let text = std::str::from_utf8(&line).context("read indexed history message")?;
         if count > 0 && bytes.saturating_add(line.len()) > TARGET_BYTES {
             next = Some(index);
             break;
         }
-        let record = serde_json::from_slice(&line).context("decode indexed history message")?;
+        let (record, size) =
+            binary_storage::read_sized(text).context("decode indexed history message")?;
+        if count > 0 && bytes.saturating_add(size) > TARGET_BYTES {
+            next = Some(index);
+            break;
+        }
         if archived_task {
             page.archived_tasks.push(record);
         } else {
             page.messages.push(record);
         }
         count += 1;
-        bytes = bytes.saturating_add(line.len());
+        bytes = bytes.saturating_add(size.max(line.len()));
     }
     page.next_cursor = next.map(|position| RestoreCursor {
         position,
@@ -872,9 +893,10 @@ pub fn read_inflight(data_dir: &Path, session_id: &str) -> Result<Option<Infligh
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    match serde_json::from_str::<InflightRecord>(raw.trim()) {
+    match binary_storage::read::<InflightRecord>(raw.trim()) {
         Ok(record) if record.schema == INFLIGHT_SCHEMA => Ok(Some(record)),
         Ok(_) => Ok(None),
+        Err(error) if binary_storage::is_corruption(&error) => Err(error),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "skipping invalid inflight checkpoint");
             Ok(None)
@@ -1096,15 +1118,17 @@ pub fn read_transcript_window_with_layout(
             continue;
         };
         if is_message {
-            match serde_json::from_str::<MessageRecord>(trimmed) {
+            match binary_storage::read::<MessageRecord>(trimmed) {
                 Ok(record) => out.messages.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid message line");
                 }
             }
         } else {
-            match serde_json::from_str::<CompactionRecord>(trimmed) {
+            match binary_storage::read::<CompactionRecord>(trimmed) {
                 Ok(record) => out.compactions.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid compaction line");
                 }
@@ -1158,16 +1182,18 @@ pub fn read_transcript_window(
                 message_index += 1;
                 let selected = index >= message_start && end.is_none_or(|limit| index < limit);
                 if selected {
-                    match serde_json::from_str::<MessageRecord>(trimmed) {
+                    match binary_storage::read::<MessageRecord>(trimmed) {
                         Ok(record) => out.messages.push(record),
+                        Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                         Err(error) => {
                             tracing::warn!(path = %path.display(), %error, "skipping invalid message line");
                         }
                     }
                 }
             }
-            "compaction" => match serde_json::from_str::<CompactionRecord>(trimmed) {
+            "compaction" => match binary_storage::read::<CompactionRecord>(trimmed) {
                 Ok(record) => out.compactions.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid compaction line");
                 }
@@ -1287,6 +1313,8 @@ pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord)
         // A retried append can leave the same id on two lines; keep-last dedupe
         // means every copy has to carry the new metadata.
         if is_target {
+            binary_storage::check::<MessageRecord>(trimmed)
+                .with_context(|| format!("read {}", path.display()))?;
             body.push_str(&replacement);
             replaced = true;
         } else {
@@ -1513,16 +1541,14 @@ pub fn read_revision(
             continue;
         };
         let decoded = if *kind == "revision_live" {
-            serde_json::from_str::<LiveRevisionRecord>(body)
-                .ok()
-                .map(RevisionPayload::Live)
+            binary_storage::read::<LiveRevisionRecord>(body).map(RevisionPayload::Live)
         } else {
-            serde_json::from_str::<RevisionRecord>(body)
-                .ok()
-                .map(RevisionPayload::Stored)
+            binary_storage::read::<RevisionRecord>(body).map(RevisionPayload::Stored)
         };
-        if decoded.is_some() {
-            return Ok(decoded);
+        match decoded {
+            Ok(record) => return Ok(Some(record)),
+            Err(error) if binary_storage::is_corruption(&error) => return Err(error),
+            Err(_) => continue,
         }
     }
     Ok(None)

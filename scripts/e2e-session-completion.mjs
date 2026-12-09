@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
@@ -191,8 +191,39 @@ try {
   const history = Array.from({ length: 70 }, (_, index) =>
     uiMessage(index % 2 === 0 ? "user" : "assistant", `restore-fixture-${String(index).padStart(3, "0")}`));
   await host.call("session.replaceMessages", { sessionId: reopened, messages: history });
+  const imageSession = await createSession("Restore an upstream image transcript");
+  const { original, encoded } = JSON.parse(readFileSync(new URL(
+    "../packages/host-runtime/src/fixtures/binary-storage.json", import.meta.url,
+  ), "utf8"));
+  const { binaryStorage } = encoded;
+  const stamp = new Date().toISOString();
+  const archive = join(dataDir, "sessions", imageSession + ".jsonl");
+  mkdirSync(join(dataDir, "sessions"), { recursive: true });
+  for (const entry of [...binaryStorage.refs, ...binaryStorage.texts]) {
+    const [field, ...rest] = entry.path;
+    entry.path = ["blocks", 0, field === "toolResult" ? "result" : "text", ...rest];
+  }
+  const fixture = [
+    { type: "session", schema: 2, sessionId: imageSession, createdAt: stamp },
+    {
+      type: "message", id: "image-block", role: "tool", createdAt: stamp, toolName: "Screenshot",
+      blocks: [{ type: "tool_call", callId: "screenshot", result: encoded.toolResult, text: encoded.content }],
+      binaryStorage,
+    },
+  ].map((line) => JSON.stringify(line) + "\n").join("");
+  writeFileSync(archive, fixture);
   await host.stop();
   await host.start(11);
+  const reopenedImages = await host.call("session.get", { id: imageSession, messageLimit: 1 });
+  const imageHistory = await host.call("session.historyPage", { id: imageSession, messageLimit: 1 });
+  const imageContext = await host.call("session.restoreContext", { id: imageSession, scope: { kind: "model" } });
+  for (const messages of [reopenedImages.session.messages, imageHistory.messages, imageContext.messages]) {
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].toolResult, original.toolResult);
+    assert.equal(messages[0].content, original.content);
+  }
+  assert.equal(readFileSync(archive, "utf8"), fixture);
+  console.log("PASS E2E-SESSION-upstream-tool-images: reopened history and model restore both retain exact tool results");
   responseText = "Resumed after restart";
   const firstPrompt = "Continue the reopened session";
   await runTurn(reopened, firstPrompt);
