@@ -36,6 +36,7 @@ export type AgentIpcDependencies = {
   claimedExecutionSessions: Map<string, string>;
   resolveAgentRuntimeLaunch: (...args: any[]) => Promise<any>;
   acquireSessionOperation: (sessionId: string) => Promise<() => void>;
+  recordTurnStart: (sessionId: string, turnId: string) => void;
   finishTurn: FinishTurn;
   /**
    * Record a cancellation before the cancel request is issued, so a terminal
@@ -79,6 +80,7 @@ export function registerAgentIpc({
   claimedExecutionSessions,
   resolveAgentRuntimeLaunch,
   acquireSessionOperation,
+  recordTurnStart,
   finishTurn,
   lockAbortReason,
   finishApprovedExecution,
@@ -441,6 +443,7 @@ export function registerAgentIpc({
       throw new Error("session.beginTurn returned no turn");
     }
     activeTurns.set(req.sessionId, durableTurnId);
+    recordTurnStart(req.sessionId, durableTurnId);
     activeTurnUsages.delete(req.sessionId);
 
     // Slash expansion (D123, ADR 0024): templates expand before persistence
@@ -713,46 +716,51 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentAbort, async (req: { sessionId: string; turnId?: string }) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    const releaseSessionOperation = req.turnId ? await acquireSessionOperation(req.sessionId) : undefined;
+    // Stop can arrive while a prompt is still being admitted. Capture its
+    // durable turn only after admission releases the session operation.
+    const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
     try {
-    const abortedTurnId = activeTurns.get(req.sessionId);
-    if (req.turnId && abortedTurnId !== req.turnId) return { ok: false, aborted: false };
-    logger.app("session", "info", "prompt aborted", { sessionId: req.sessionId });
-    agentHostBridge?.markAborting(req.sessionId);
-    // Lock the abort reason before the first await: the cancel RPC can take a
-    // while, and a terminal event arriving in that window must not settle the
-    // turn as completed.
-    lockAbortReason(req.sessionId, abortedTurnId);
-    const executionId =
-      approvedExecutionIdsBySession.get(req.sessionId) ??
-      [...claimedExecutionSessions].find(
-        ([, sessionId]) => sessionId === req.sessionId,
-      )?.[0];
-    let result: unknown;
-    try {
-      // An open extension prompt resolves with its abort value (spec 16 §9).
-      agentExtensions.cancelPrompts(req.sessionId);
-      cancelSessionTools(req.sessionId, "Session turn was aborted");
-      result = await sidecar.call("agent.abort", req);
-    } finally {
-      // A turn that already stopped owning the session is refused inside the
-      // finalizer, so the identity captured above is the only one used here.
-      if (abortedTurnId) {
-        await finishTurn(req.sessionId, "aborted", "TURN_ABORTED", {
-          turnId: abortedTurnId,
-        });
+      const abortedTurnId = activeTurns.get(req.sessionId);
+      if (req.turnId && abortedTurnId !== req.turnId) return { ok: false, aborted: false };
+      logger.app("session", "info", "prompt aborted", { sessionId: req.sessionId });
+      agentHostBridge?.markAborting(req.sessionId);
+      // Lock the abort reason before the first await: the cancel RPC can take a
+      // while, and a terminal event arriving in that window must not settle the
+      // turn as completed.
+      lockAbortReason(req.sessionId, abortedTurnId);
+      const executionId =
+        approvedExecutionIdsBySession.get(req.sessionId) ??
+        [...claimedExecutionSessions].find(
+          ([, sessionId]) => sessionId === req.sessionId,
+        )?.[0];
+      let result: unknown;
+      try {
+        // An open extension prompt resolves with its abort value (spec 16 §9).
+        agentExtensions.cancelPrompts(req.sessionId);
+        cancelSessionTools(req.sessionId, "Session turn was aborted");
+        result = await sidecar.call("agent.abort", req);
+      } finally {
+        // A turn that already stopped owning the session is refused inside the
+        // finalizer, so the identity captured above is the only one used here.
+        if (abortedTurnId) {
+          await finishTurn(req.sessionId, "aborted", "TURN_ABORTED", {
+            turnId: abortedTurnId,
+          });
+        }
+        if (executionId) {
+          await finishApprovedExecution(
+            executionId,
+            "interrupted",
+            "PLAN_EXECUTION_INTERRUPTED",
+          );
+        }
       }
-      if (executionId) {
-        await finishApprovedExecution(
-          executionId,
-          "interrupted",
-          "PLAN_EXECUTION_INTERRUPTED",
-        );
+      if (abortedTurnId && result && typeof result === "object") {
+        return { ...result, turnId: abortedTurnId };
       }
-    }
-    return result;
+      return result;
     } finally {
-      releaseSessionOperation?.();
+      releaseSessionOperation();
     }
   });
 

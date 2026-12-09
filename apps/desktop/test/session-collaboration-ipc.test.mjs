@@ -33,7 +33,8 @@ const { registerSessionIpc } = load("../electron/main/ipc/session-ipc.ts", {
   "node:path": path,
   "@pi-desktop/shared": shared,
   "../importers": {},
-  "../services/session-collaboration": collaboration,
+  "../remote/backend-router": { isRemoteSessionId: (id) => id.startsWith("remote:") },
+    "../services/session-collaboration": collaboration,
   "../services/session-search": { searchSessionsAcrossSources: async () => ({ hits: [], nextOffset: null }) },
 });
 const summary = {
@@ -55,6 +56,7 @@ function harness(read = async () => summary, sidecar = null) {
   };
   const unexpected = () => assert.fail("summary reads must not load or mutate session state");
   registerSessionIpc({
+    forgetTranscriptRewriteHistory() {},
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
     manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host,

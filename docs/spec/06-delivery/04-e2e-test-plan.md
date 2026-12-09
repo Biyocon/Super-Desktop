@@ -12840,6 +12840,16 @@ are withdrawn with ADR 0165.
   verify that an interrupted transfer archives each rejected message once.
 - **Command**: `pnpm test:e2e:boot`.
 
+#### E2E-SESSION-Electron-history-actions
+
+- **Steps**: Open the seeded chat in the built desktop. Delete one user turn,
+  switch to the archived answer, then stop once before and once after a local
+  test model sends reply content. Quit Electron and reopen the same profile.
+- **Expected**: Deletion removes only the chosen turn. The archived answer
+  becomes visible. Stop restores the unanswered draft and preserves a started
+  reply as aborted. Host reports the same durable history after restart.
+- **Command**: `pnpm test:e2e:history-actions`.
+
 #### E2E-SESSION-large-history-mutations
 
 - **Steps**: Build a transcript with more than 64 MiB of unique screenshot

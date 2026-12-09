@@ -51,10 +51,10 @@ test("composer send/stop button follows draft content and the visible session's 
   const composerRight = toolbar.match(/<div className="composer-right">[\s\S]*?<\/div>\s*<\/div>/)?.[0] ?? "";
   // Plan mode widens the running condition: `runActive` folds an in-flight
   // plan execution into the session's own `isRunning`. The submit slot then
-  // switches to Stop only when that session is running and the draft is empty.
+  // shows Stop with an empty draft or when the current turn cannot be steered.
   const submitSlot =
     composerRight.match(
-      /\{runActive && !hasDraftContent \? \([\s\S]*?\) : \([\s\S]*?\)\}/,
+      /\{runActive && \(steeringBlocked \|\| !hasDraftContent\) \? \([\s\S]*?\) : \([\s\S]*?\)\}/,
     )?.[0] ?? "";
   assert.ok(submitSlot.length > 0, "single submit slot implementation not found");
   assert.match(submitSlot, /className="stop-btn"/);

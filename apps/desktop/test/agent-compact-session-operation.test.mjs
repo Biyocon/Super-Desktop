@@ -124,7 +124,7 @@ function buildHarness({ hostCall, sidecarCall, resolveSessionMessageInput }) {
     composerCommandService: { buildComposerCommands: async () => [] },
     loadComposerTemplatesCached: async () => [],
   });
-  return { handlers, activeTurns, compactingSessions: manualCompaction.active };
+  return { handlers, acquireSessionOperation, activeTurns, compactingSessions: manualCompaction.active };
 }
 
 const compact = (h, req) => h.handlers.get(IPC.invoke.agentCompact)(req);
@@ -174,6 +174,29 @@ test("a prompt that queues behind compaction setup is refused by the compacting 
     releaseCompact?.();
     await compacting;
   }
+});
+
+test("Stop waits for prompt admission before capturing its durable turn", async () => {
+  const calls = [];
+  const h = buildHarness({
+    hostCall: (method) => assert.fail(`unexpected host call: ${method}`),
+    sidecarCall: (method, input) => {
+      calls.push([method, input]);
+      return { ok: true, aborted: true };
+    },
+  });
+  const releasePrompt = await h.acquireSessionOperation("s1");
+  const stopped = abort(h, { sessionId: "s1" });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+    h.activeTurns.set("s1", "admitted-turn");
+  } finally {
+    releasePrompt();
+  }
+
+  assert.deepEqual(await stopped, { ok: true, aborted: true, turnId: "admitted-turn" });
+  assert.deepEqual(calls, [["agent.abort", { sessionId: "s1" }]]);
 });
 
 test("abort does not wait for the in-flight compaction, and the mark clears when it settles", async () => {

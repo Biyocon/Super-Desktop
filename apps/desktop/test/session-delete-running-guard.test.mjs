@@ -61,6 +61,7 @@ function buildHarness({ hostCall, sidecarCall }) {
     "node:path": path,
     "@pi-desktop/shared": { ErrorCodes, IPC },
     "../importers": {},
+    "../remote/backend-router": { isRemoteSessionId: (id) => id.startsWith("remote:") },
     "../services/session-collaboration": {},
     "../bootstrap/remote-hosts.js": { getActiveRemoteHostsBoot: () => null },
     "../services/session-search": {

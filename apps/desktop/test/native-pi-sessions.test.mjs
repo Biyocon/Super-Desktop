@@ -15,11 +15,12 @@ test("native model readiness uses capability instead of Desktop secrets", () => 
 
 test("native abort bypasses smart-stop rewrite and refreshes source detail", () => {
   const abort = transcript.slice(transcript.indexOf("abort: async"));
-  const native = abort.slice(abort.indexOf('source === "pi-native"'), abort.indexOf("const submittedDraft"));
+  assert.match(transcript, /session\?\.source !== "pi-native".*native-pi:/);
+  const native = abort.slice(abort.indexOf("if (!localEditableSession(sessionId))"), abort.indexOf("const submittedDraft"));
   assert.match(native, /api\.abort\(sessionId\)/);
   assert.match(native, /api\.getSession/);
   assert.match(native, /return;/);
-  assert.doesNotMatch(native, /replaceSessionMessages|resolveComposerSmartStop/);
+  assert.doesNotMatch(native, /retractPendingSessionPrompt|resolveComposerSmartStop/);
 });
 
 test("native dispatch and events carry durable user acknowledgement", () => {
@@ -223,10 +224,12 @@ function forkHarness({ host, sidecar, activeTurns = new Map() }) {
     "node:fs": { mkdirSync() {} },
     "@pi-desktop/shared": sharedForIpc,
     "../importers": { convertSession() {}, scanAllSources() {}, scanModelConfigs() {} },
+    "../remote/backend-router": { isRemoteSessionId: (id) => id.startsWith("remote:") },
     "../services/session-collaboration": { readSessionCollaboration() {} },
     "../services/session-search": { searchSessionsAcrossSources },
   });
   registerSessionIpc({
+    forgetTranscriptRewriteHistory() {},
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
     manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host(hostCalls),

@@ -332,34 +332,21 @@ test("stopping a turn undoes an unanswered prompt or settles the partial reply",
   const storeSource = await readStoreSource();
   assert.match(storeSource, /const submittedDraft = runtime\.submittedComposerDrafts\.get\(sessionId\)/);
   assert.match(storeSource, /resolveComposerSmartStop\(state\.messages, submittedDraft\)/);
-  assert.match(storeSource, /composerPrefill:\s*\{ \.\.\.fullStop\.draft, sessionId \}/);
+  assert.match(storeSource, /composerPrefill:\s*\{ \.\.\.smartStop\.draft, sessionId \}/);
   assert.match(storeSource, /submittedDraft\?\.resolveAbort\?\.\(true\)/);
   assert.match(storeSource, /submittedDraft\?\.resolveAbort\?\.\(false\)/);
   assert.match(storeSource, /submittedComposerDrafts\.delete\(sessionId\)/);
   assert.match(storeSource, /smartStop\.kind === "restore"/);
   assert.match(storeSource, /status:\s*"aborted" as const/);
-  // The undo rewrite starts from the full durable transcript merged with the
-  // live rows, never from the renderer's paged, display-capped window (D299).
-  assert.match(
-    storeSource,
-    /const merged = mergeLiveSessionMessages\(fullMessages, get\(\)\.messages\)/,
-  );
-  assert.match(storeSource, /resolveComposerSmartStop\(merged, submittedDraft\)/);
-  assert.match(
-    storeSource,
-    /replaceSessionMessages\(sessionId,\s*fullStop\.kept\)/,
-  );
-  // Settling a partial reply is renderer-only: the runtime's aborted final row
-  // (or its checkpoint) is the durable copy, and a rewrite from this snapshot
-  // could delete it.
-  assert.doesNotMatch(storeSource, /replaceSessionMessages\(sessionId,\s*settled\)/);
-  assert.doesNotMatch(storeSource, /replaceSessionMessages\(sessionId,\s*smartStop\.kept\)/);
+  const stop = storeSource.slice(storeSource.indexOf("const belongsToStoppedPrompt ="));
+  assert.match(stop, /api\.retractPendingSessionPrompt\(\{[\s\S]*userMessageId: pendingUser\.id,[\s\S]*if \(result\.retracted\)/);
+  assert.doesNotMatch(stop.split("function withoutRecordKey")[0], /loadFullSessionMessages|replaceSessionMessages/);
 });
 
 test("delete remains on user turns and is removed from assistant toolbar", async () => {
   const storeSource = await readStoreSource();
   assert.match(storeSource, /deleteMessage:\s*async \(messageId\)/);
-  assert.match(storeSource, /replaceSessionMessages\(sessionId,\s*next\)/);
+  assert.match(storeSource, /api\.deleteSessionMessage\(\{ sessionId, messageId \}\)/);
   assert.match(transcriptSource, /deleteMessage\(message\.id\)/);
   assert.match(transcriptSource, /chat\.deleteMessage/);
   assert.match(transcriptSource, /const editableUserMessage = isUser && !isSessionMessage;/);

@@ -306,17 +306,22 @@ type AgentAbortRequest = {
 ```
 
 The abort request and response carry no Composer draft or file-reference data.
-If renderer smart Stop undoes an unanswered user turn, restoration comes from
-the renderer's session/turn-scoped pre-serialization snapshot; the existing
-transcript rewrite removes the sent row without changing protocol version. That
-rewrite is computed from the full durable transcript (`session.get` without a
-window) merged with the live rows, never from the renderer's paged,
-display-capped window, and it is re-evaluated on that merge: a reply row that
-landed between the abort and the read turns the undo into a settle (D299). A
-Stop that finds a started reply settles it in renderer memory only (streaming
-assistant → `aborted`, running tools → error) and performs no transcript
-rewrite; the durable copy is the runtime's own aborted final row or, if that
-never arrives, the host's promoted in-flight checkpoint.
+Local abort returns the owning `turnId` when one was active. For smart Stop, the
+renderer requests `sessionRetractPendingPrompt` with the prompt and turn IDs.
+Host checks the durable turn, its replies and its checkpoint. The renderer
+restores its original draft only after Host acknowledges the retraction.
+If a reply has started, the runtime's aborted final row or the promoted
+in-flight checkpoint remains the durable copy. Native Pi and remote Stop use
+their own session routes.
+
+Local message deletion and revision activation use `sessionDeleteMessage` and
+`sessionActivateRevision` with stable IDs. Revision activation requests the
+durable prefix and a compact acknowledgement. After a successful mutation
+the renderer reads a bounded transcript window. Main serializes rewrites
+with turn admission, flushes checkpoints, and drains pending messages.
+It defers sidecar callbacks during the write. A completed rewrite suppresses
+callbacks from prior turns, and a failed or unchanged rewrite releases the
+held callbacks in order.
 
 ### 5.4 compact (protocol v10)
 

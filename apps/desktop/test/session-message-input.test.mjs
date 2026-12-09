@@ -64,6 +64,7 @@ test("prompt IPC persists original session text, skips slash expansion and binds
   const calls = [];
   const events = [];
   const sidecarCalls = [];
+  const recordedTurns = [];
   const host = {
     async call(method, params) {
       calls.push({ method, params });
@@ -93,6 +94,7 @@ test("prompt IPC persists original session text, skips slash expansion and binds
       sidecarParams: { sessionId: "target", provider: { modelConfig: { input: ["text"] } } },
     }),
     acquireSessionOperation: async () => () => { released = true; },
+    recordTurnStart: (sessionId, turnId) => recordedTurns.push({ sessionId, turnId }),
     finishTurn: async () => { assert.fail("the prompt should succeed"); },
     emitAgentEvent: (event) => events.push(event), setNotificationViewingSessionId() {},
     optionalWorkspaceRoot: async () => { assert.fail("session text must not expand slash commands"); },
@@ -109,5 +111,6 @@ test("prompt IPC persists original session text, skips slash expansion and binds
   assert.equal(sidecarCalls[0].params.content, message.content);
   assert.deepEqual(sidecarCalls[0].params.sessionMessage, origin);
   assert.equal(events.length, 2);
+  assert.deepEqual(recordedTurns, [{ sessionId: "target", turnId: "turn-1" }]);
   assert.equal(released, true);
 });

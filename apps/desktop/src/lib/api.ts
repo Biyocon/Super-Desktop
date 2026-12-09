@@ -889,6 +889,10 @@ export const api = {
     ),
   replaceSessionMessages: (sessionId: string, messages: UiMessage[]) =>
     invoke(IPC.invoke.sessionReplaceMessages, { sessionId, messages }),
+  deleteSessionMessage: (input: { sessionId: string; messageId: string }) =>
+    invoke<{ deleted: boolean; deletedCount: number }>(IPC.invoke.sessionDeleteMessage, input),
+  retractPendingSessionPrompt: (input: { sessionId: string; userMessageId: string; turnId?: string }) =>
+    invoke<{ retracted: boolean; removedCount: number; reason?: string }>(IPC.invoke.sessionRetractPendingPrompt, input),
   saveSessionRevision: (input: {
     sessionId: string;
     rootUserId: string;
@@ -905,9 +909,11 @@ export const api = {
     sessionId: string;
     rootUserId: string;
     revisionIndex: number;
-    prefix: UiMessage[];
+    prefix?: UiMessage[];
+    requireCanonicalPrefix?: boolean;
+    returnMessages?: boolean;
   }) =>
-    invoke<{ messages: UiMessage[] }>(IPC.invoke.sessionActivateRevision, input),
+    invoke<{ ok?: boolean; messages?: UiMessage[] }>(IPC.invoke.sessionActivateRevision, input),
   steer: (req: AgentSteerRequest) =>
     invoke<AgentPromptResponse>(IPC.invoke.agentSteer, req),
   prompt: (req: AgentPromptRequest) =>
@@ -922,7 +928,7 @@ export const api = {
   compact: (req: AgentCompactRequest) =>
     invoke<AgentCompactResponse>(IPC.invoke.agentCompact, req),
   abort: (sessionId: string) =>
-    invoke(IPC.invoke.agentAbort, { sessionId }),
+    invoke<{ turnId?: string } | undefined>(IPC.invoke.agentAbort, { sessionId }),
   stop: (sessionId: string) =>
     invoke<AgentStopResponse>(IPC.invoke.agentStop, { sessionId }),
   queuePrompt: (req: AgentQueuePushRequest) =>

@@ -464,7 +464,9 @@ export function createQueueSlice({
           }
           const submissionRecord = runtime.submittedComposerDrafts.get(startedIn);
           if (submissionRecord?.abortResolution && (await submissionRecord.abortResolution)) {
-            runtime.submittedComposerDrafts.delete(startedIn);
+            if (runtime.submittedComposerDrafts.get(startedIn) === submissionRecord) {
+              runtime.submittedComposerDrafts.delete(startedIn);
+            }
             return false;
           }
           await api.prompt({

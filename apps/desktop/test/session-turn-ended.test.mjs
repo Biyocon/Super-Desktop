@@ -222,3 +222,48 @@ test("a cancellation lock is scoped to its own turn and never inferred", () => {
   f.coordination.clearAbortReason(SESSION, LIVE_TURN);
   assert.equal(f.coordination.peekAbortReason(SESSION, LIVE_TURN), undefined);
 });
+
+test("a successful transcript rewrite fences late callbacks from the discarded turn", () => {
+  const { activeTurns, coordination, envelope } = fixture();
+  const delivered = [];
+  coordination.recordTurnStart(SESSION, LIVE_TURN);
+  activeTurns.delete(SESSION);
+  const event = envelope({ type: "tool_end" }, LIVE_TURN);
+  const rewrite = coordination.beginTranscriptRewrite(SESSION);
+  coordination.dispatchTranscriptEvent(event, () => delivered.push("during rewrite"));
+  rewrite.commit();
+  assert.deepEqual(rewrite.rollback(), []);
+  activeTurns.set(SESSION, "next-turn");
+  coordination.recordTurnStart(SESSION, "next-turn");
+  coordination.dispatchTranscriptEvent(event, () => delivered.push("discarded turn"));
+  coordination.dispatchTranscriptEvent(envelope({ type: "tool_end" }, "next-turn"), () => delivered.push("new turn"));
+  assert.deepEqual(delivered, ["new turn"]);
+});
+
+test("releasing an uncommitted rewrite replays its callbacks in delivery order", () => {
+  const { activeTurns, coordination, envelope } = fixture();
+  const delivered = [];
+  activeTurns.delete(SESSION);
+  coordination.recordTurnStart(SESSION, LIVE_TURN);
+  const event = envelope({ type: "message_end" }, LIVE_TURN);
+  const rewrite = coordination.beginTranscriptRewrite(SESSION);
+  coordination.dispatchTranscriptEvent(event, () => delivered.push("first"));
+  coordination.dispatchTranscriptEvent(event, () => delivered.push("second"));
+  assert.deepEqual(delivered, []);
+  for (const deliver of rewrite.rollback()) deliver();
+  coordination.dispatchTranscriptEvent(event, () => delivered.push("after rollback"));
+  assert.deepEqual(rewrite.rollback(), []);
+  assert.deepEqual(delivered, ["first", "second", "after rollback"]);
+});
+
+test("idle manual compaction still reports its checkpoint after a history rewrite", () => {
+  const { activeTurns, coordination, envelope } = fixture();
+  activeTurns.delete(SESSION);
+  coordination.recordTurnStart(SESSION, LIVE_TURN);
+  coordination.beginTranscriptRewrite(SESSION).commit();
+  const delivered = [];
+  for (const type of ["compaction_start", "compaction_end", "message_end"]) {
+    coordination.dispatchTranscriptEvent(envelope({ type }, undefined), () => delivered.push(type));
+  }
+  assert.deepEqual(delivered, ["compaction_start", "compaction_end"]);
+});

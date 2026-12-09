@@ -71,6 +71,7 @@
     "test:e2e:collaboration": "node scripts/e2e-session-collaboration.mjs",
     "test:e2e:session-completion": "node scripts/e2e-session-completion.mjs",
     "test:e2e:history-mutations": "node scripts/e2e-history-mutations.mjs",
+    "test:e2e:history-actions": "node scripts/e2e-history-actions.mjs",
     "test:e2e:session-delete-running": "node scripts/e2e-session-delete-running.mjs",
     "test:e2e:session-window-cache-race": "node scripts/e2e-session-window-cache-race.mjs",
     "test:e2e:remote-host": "node scripts/e2e-remote-host.mjs",

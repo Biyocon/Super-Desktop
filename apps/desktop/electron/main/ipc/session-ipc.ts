@@ -29,6 +29,8 @@ import { readSessionCollaboration } from "../services/session-collaboration";
 import { searchSessionsAcrossSources } from "../services/session-search";
 import type { IpcRegistrar } from "./types";
 import type { ManualCompactionGuard } from "./manual-compaction-guard";
+import type { SessionCoordination } from "../runtime/session-coordination";
+import { isRemoteSessionId } from "../remote/backend-router";
 
 type RuntimeSession = {
   id?: string;
@@ -101,6 +103,10 @@ export type SessionIpcDependencies = {
   sessionCapabilityContext: () => Promise<{ providers: any; defaults: any }>;
   enrichSession: (session: any, providers: any, defaults: any) => any;
   acquireSessionOperation: (sessionId: string) => Promise<() => void>;
+  isSessionBusy: SessionCoordination["isSessionBusy"];
+  beginTranscriptRewrite: SessionCoordination["beginTranscriptRewrite"];
+  forgetTranscriptRewriteHistory: SessionCoordination["forgetTranscriptRewriteHistory"];
+  flushInflightCheckpoint: (sessionId: string) => Promise<void>;
   stripWinLongPrefix: (path: string) => string;
 };
 
@@ -118,6 +124,10 @@ export function registerSessionIpc({
   sessionCapabilityContext,
   enrichSession,
   acquireSessionOperation,
+  isSessionBusy,
+  beginTranscriptRewrite,
+  forgetTranscriptRewriteHistory,
+  flushInflightCheckpoint,
   stripWinLongPrefix,
 }: SessionIpcDependencies): void {
   let host: HostProcess | null = null;
@@ -129,6 +139,65 @@ export function registerSessionIpc({
       return fn(...args);
     });
   };
+
+  async function runTranscriptRewrite<T>(
+    sessionId: string,
+    currentHost: HostProcess,
+    mutate: () => Promise<T>,
+    changed: (result: T) => boolean = () => true,
+  ): Promise<T> {
+    rejectNativeMutation(sessionId, "transcript rewrite");
+    if (isRemoteSessionId(sessionId)) {
+      throw Object.assign(new Error("Remote session transcript changes are unavailable"), {
+        errorCode: ErrorCodes.INVALID_ARGUMENT,
+      });
+    }
+    const release = await acquireSessionOperation(sessionId);
+    try {
+      await manualCompaction.refresh(sessionId);
+      if (isSessionBusy(sessionId) || manualCompaction.active.has(sessionId)) {
+        throw Object.assign(new Error("Cannot rewrite the transcript of a running session"), {
+          errorCode: ErrorCodes.AGENT_BUSY,
+        });
+      }
+      const fence = beginTranscriptRewrite(sessionId);
+      try {
+        await flushInflightCheckpoint(sessionId);
+        await persistenceOutbox.prepareSessionMutation(
+          sessionId, () => getHost() === currentHost ? currentHost : null,
+        );
+        if (getHost() !== currentHost) {
+          throw Object.assign(new Error("Host changed during transcript rewrite"), {
+            errorCode: ErrorCodes.HOST_UNAVAILABLE,
+          });
+        }
+        const result = await mutate();
+        if (changed(result)) {
+          fence.commit();
+          const runtime = getSidecar();
+          if (runtime) {
+            runtime.clearProjectInstructionRoot(sessionId);
+            runtime.clearVendorAuthBindings(sessionId);
+            await runtime.call("agent.disposeSession", { sessionId }).catch(() => undefined);
+          }
+        }
+        return result;
+      } finally {
+        for (const deliver of fence.rollback()) {
+          try {
+            deliver();
+          } catch (error) {
+            logger.app("persistence", "warn", "Deferred transcript event failed", {
+              sessionId,
+              data: String(error),
+            });
+          }
+        }
+      }
+    } finally {
+      release();
+    }
+  }
 
   handle(IPC.invoke.sessionSearch, async (input) => {
     if (!host) throw new Error("host unavailable");
@@ -360,6 +429,7 @@ export function registerSessionIpc({
           .catch(() => undefined);
       }
       sessionProjects.delete(id);
+      forgetTranscriptRewriteHistory(id);
       logger.app("session", "info", "session deleted", { sessionId: id });
       return res;
     } finally {
@@ -445,23 +515,43 @@ export function registerSessionIpc({
   handle(
     IPC.invoke.sessionReplaceMessages,
     async (input: { sessionId: string; messages: unknown[] }) => {
-      if (!host) throw new Error("host unavailable");
-      const sessionId = String(input?.sessionId || "");
+      const currentHost = host;
+      if (!currentHost) throw new Error("host unavailable");
+      const sessionId = String(input?.sessionId || "").trim();
       if (!sessionId) throw new Error("sessionId required");
-      rejectNativeMutation(sessionId, "transcript replacement");
-      // Drop the live pi-agent so the next prompt reseeds from the truncated
-      // transcript instead of replaying the discarded branch in memory.
-      if (sidecar) {
-        sidecar.clearProjectInstructionRoot(sessionId);
-        sidecar.clearVendorAuthBindings(sessionId);
-        await sidecar
-          .call("agent.disposeSession", { sessionId })
-          .catch(() => undefined);
-      }
-      return host.call("session.replaceMessages", {
-        sessionId,
-        messages: input.messages ?? [],
-      });
+      return runTranscriptRewrite(sessionId, currentHost, () =>
+        currentHost.call("session.replaceMessages", { sessionId, messages: input.messages ?? [] }),
+      );
+    },
+  );
+  handle(
+    IPC.invoke.sessionDeleteMessage,
+    async (input: { sessionId: string; messageId: string }) => {
+      const currentHost = host;
+      if (!currentHost) throw new Error("host unavailable");
+      const sessionId = String(input?.sessionId || "").trim();
+      const messageId = String(input?.messageId || "").trim();
+      if (!sessionId || !messageId) throw new Error("sessionId and messageId required");
+      return runTranscriptRewrite(sessionId, currentHost, () =>
+        currentHost.call<{ deleted: boolean }>("session.deleteMessage", { sessionId, messageId }),
+        (result) => result.deleted,
+      );
+    },
+  );
+  handle(
+    IPC.invoke.sessionRetractPendingPrompt,
+    async (input: { sessionId: string; userMessageId: string; turnId?: string }) => {
+      const currentHost = host;
+      if (!currentHost) throw new Error("host unavailable");
+      const sessionId = String(input?.sessionId || "").trim();
+      const userMessageId = String(input?.userMessageId || "").trim();
+      if (!sessionId || !userMessageId) throw new Error("sessionId and userMessageId required");
+      return runTranscriptRewrite(sessionId, currentHost, () =>
+        currentHost.call<{ retracted: boolean }>("session.retractPendingPrompt", {
+          sessionId, userMessageId, turnId: input.turnId,
+        }),
+        (result) => result.retracted,
+      );
     },
   );
   handle(
@@ -500,23 +590,23 @@ export function registerSessionIpc({
       rootUserId: string;
       revisionIndex: number;
       prefix?: unknown[];
+      requireCanonicalPrefix?: boolean;
+      returnMessages?: boolean;
     }) => {
-      if (!host) throw new Error("host unavailable");
-      const sessionId = String(input?.sessionId || "");
-      rejectNativeMutation(sessionId, "revision activation");
-      if (sidecar) {
-        sidecar.clearProjectInstructionRoot(sessionId);
-        sidecar.clearVendorAuthBindings(sessionId);
-        await sidecar
-          .call("agent.disposeSession", { sessionId })
-          .catch(() => undefined);
-      }
-      return host.call("session.activateRevision", {
-        sessionId,
-        rootUserId: String(input?.rootUserId || ""),
-        revisionIndex: Number(input?.revisionIndex || 0),
-        prefix: input?.prefix ?? [],
-      });
+      const currentHost = host;
+      if (!currentHost) throw new Error("host unavailable");
+      const sessionId = String(input?.sessionId || "").trim();
+      if (!sessionId) throw new Error("sessionId required");
+      return runTranscriptRewrite(sessionId, currentHost, () =>
+        currentHost.call("session.activateRevision", {
+          sessionId,
+          rootUserId: String(input?.rootUserId || ""),
+          revisionIndex: Number(input?.revisionIndex || 0),
+          ...(input.requireCanonicalPrefix === true
+            ? { requireCanonicalPrefix: true, returnMessages: input.returnMessages }
+            : { prefix: input.prefix ?? [] }),
+        }),
+      );
     },
   );
   handle(IPC.invoke.sessionGetScratchPath, async (input: { sessionId: string }) => {
