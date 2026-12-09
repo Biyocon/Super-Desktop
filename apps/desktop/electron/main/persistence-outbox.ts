@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { decodeBinaryStorage, encodeBinaryStorage } from "@pi-desktop/host-runtime";
+import { decodeBinaryStorage, encodeBinaryStorage } from "@pi-desktop/host-runtime/binary-storage";
 import { ErrorCodes } from "@pi-desktop/shared";
 import type { HostProcess } from "./host-process";
 
