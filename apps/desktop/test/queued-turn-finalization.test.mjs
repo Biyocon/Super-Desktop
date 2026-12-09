@@ -50,7 +50,7 @@ function fixture() {
 
   const host = {
     async call(method, params) {
-      if (method === "session.get") {
+      if (method === "session.getMetadata") {
         return { session: { id: params.id, permissionMode: "ask" } };
       }
       if (method === "session.queuePush") {

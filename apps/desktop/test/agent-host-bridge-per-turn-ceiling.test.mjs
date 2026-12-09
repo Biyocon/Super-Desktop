@@ -23,7 +23,7 @@ function fixture({ sessionPermissionMode }) {
   const prompts = [];
   const host = {
     async call(method, params) {
-      if (method === "session.get") {
+      if (method === "session.getMetadata") {
         return {
           session: {
             id: params?.id ?? "s1",
@@ -58,16 +58,12 @@ function fixture({ sessionPermissionMode }) {
   return { bridge, prompts };
 }
 
-async function callStart(bridge, principal, effective) {
+async function callStart(bridge, principal) {
   return bridge.agentHost.startTurn(principal, {
     sessionId: "s1",
     input: { text: "hi" },
     context: { requestId: "req-1" },
-    // The effective mode is computed inside AgentHost from session + policy +
-    // principal; a per-turn override on top of that is what these tests
-    // exercise. We drive the flow via a synthetic principal whose `subject`
-    // uniquely identifies each test case.
-  }).catch((error) => error);
+  });
 }
 
 test("a matching session/effective mode leaves the sidecar call without an override", async () => {

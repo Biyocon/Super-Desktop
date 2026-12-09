@@ -88,7 +88,8 @@ test("renderer api and store expose one guarded move action", () => {
 
 test("sidebar sessions drag onto project groups without a menu fallback", () => {
   assert.match(sidebar, /const SESSION_DRAG_MIME = "application\/x-pi-desktop-session";/);
-  assert.match(sidebar, /draggable=\{!running\}/);
+  assert.match(sidebar, /draggable=\{!running && !deleting\}/);
+  assert.match(sidebar, /onDragStart=\{\(event\) => \{\s+if \(running \|\| deleting\) \{\s+event\.preventDefault\(\);\s+return;/);
   assert.match(sidebar, /beginSessionDrag\(event, session\.id\)/);
   assert.match(sidebar, /onDragEnd=\{endSessionDrag\}/);
   assert.match(sidebar, /is-dragging/);
