@@ -12829,6 +12829,17 @@ are withdrawn with ADR 0165.
 - **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
   with a loopback provider.
 
+#### E2E-SESSION-outbox-tool-image-replay
+
+- **Steps**: Boot the built Electron app with a temporary profile containing
+  one legacy and one encoded image append in the pending-message file. Reopen
+  the resulting session against Host after Electron closes.
+- **Expected**: The startup drain empties the queue and restores both messages
+  in order, including their complete tool results and exact JSON text.
+  Process tests also interrupt queue and rejected-message file replacement and
+  verify that an interrupted transfer archives each rejected message once.
+- **Command**: `pnpm test:e2e:boot`.
+
 #### E2E-SESSION-upstream-tool-images
 
 - **Steps**: Open an upstream image transcript after a Host restart. Request

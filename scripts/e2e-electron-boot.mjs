@@ -9,13 +9,15 @@
  * (target/debug or target/release, or PI_DESKTOP_HOST_BIN).
  */
 import { spawn } from "node:child_process";
-import { rmSync, existsSync, readFileSync } from "node:fs";
+import { rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
 import { join } from "node:path";
 import {
   createTempDataDir,
   repositoryRoot,
   resolveElectronBinary,
 } from "./e2e/boot.mjs";
+import { Host, resolveHostBinary } from "./e2e/host.mjs";
 
 const root = repositoryRoot();
 const { appDir, electronBinary: electronBin } = resolveElectronBinary(root);
@@ -48,6 +50,40 @@ for (const preloadPath of [
 }
 
 const dataDir = createTempDataDir("pi-desktop-boot-");
+const outboxPath = join(dataDir, "session-message-outbox.json");
+const outboxSession = "boot-pending-tools";
+const { original, encoded } = JSON.parse(readFileSync(new URL(
+  "../packages/host-runtime/src/fixtures/binary-storage.json", import.meta.url,
+), "utf8"));
+const createdAt = new Date().toISOString();
+const message = (fields, id) => ({
+  ...fields, id, role: "tool", toolName: "Screenshot", toolCallId: id,
+  toolStatus: "success", status: "complete", createdAt,
+});
+const { binaryStorage, ...encodedMessage } = encoded;
+for (const entry of [...binaryStorage.refs, ...binaryStorage.texts]) {
+  entry.path.unshift("message");
+}
+writeFileSync(outboxPath, JSON.stringify([
+  { key: "boot-legacy", sessionId: outboxSession, message: message(original, "boot-legacy") },
+  { key: "boot-encoded", sessionId: outboxSession, message: message(encodedMessage, "boot-encoded"), binaryStorage },
+]));
+
+async function verifyOutboxReplay() {
+  assert.deepEqual(JSON.parse(readFileSync(outboxPath, "utf8")), []);
+  const host = new Host(resolveHostBinary(), dataDir);
+  try {
+    await host.start();
+    const { session } = await host.call("session.get", { id: outboxSession });
+    assert.deepEqual(session.messages.map(({ id }) => id), ["boot-legacy", "boot-encoded"]);
+    for (const restored of session.messages) {
+      assert.equal(restored.content, original.content);
+      assert.deepEqual(restored.toolResult, original.toolResult);
+    }
+  } finally {
+    await host.stop();
+  }
+}
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(electronBin, ["."], {
@@ -95,7 +131,7 @@ for (const stream of [child.stdout, child.stderr]) {
   });
 }
 
-child.on("close", (code) => {
+child.on("close", async (code) => {
   const menuContractOk =
     process.platform === "darwin" ? probe?.menuCount >= 6 : probe?.menuCount === 0;
   const sessions = probe?.sessionList;
@@ -148,6 +184,13 @@ child.on("close", (code) => {
         "projectRemove IPC round-trip through the sandboxed preload " +
         `{removed:${probe.projectRemove.removed}, sessionsRemoved:${probe.projectRemove.sessionsRemoved}}`,
     );
+    try {
+      await verifyOutboxReplay();
+      console.log("PASS E2E-SESSION-outbox-tool-image-replay — Electron cold start restores plain and encoded tool results");
+    } catch (error) {
+      console.error("FAIL E2E-SESSION-outbox-tool-image-replay —", error);
+      cleanup(1);
+    }
     cleanup(0);
   } else {
     console.error("FAIL boot-probe —", JSON.stringify(probe));

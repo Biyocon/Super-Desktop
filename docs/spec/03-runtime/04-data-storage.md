@@ -1322,6 +1322,23 @@ An append failure after the file write leaves the transcript authoritative while
 its derived index is repaired by the next rewrite or by replaying an unindexed
 outbox message with a stale turn reference; repeated ids are deduped keep-last.
 
+Electron's pending-message and rejected-message files use the same
+`binaryStorage` v1 envelope as Host files for repeated tool images. Readers also
+accept legacy arrays. Before replay, Electron restores structured results and
+the original JSON mirror strings. Each write, including an empty queue, syncs
+a sibling temporary file before renaming it over the previous snapshot.
+Unparseable files are saved under distinct timestamped names before recovery
+starts an empty queue. If the bytes cannot be saved, or if a valid JSON file
+has an invalid record or unsupported envelope, recovery refuses the file.
+For an unclassified Host rejection, retry backoff starts at 5 seconds and
+doubles up to 60 seconds. The fifth failure moves the entry to the recovery
+archive. A pending transfer survives restart and carries an id so a retry
+cannot duplicate the archived entry. The archive retains up to 256 entries
+and removing a session clears its pending and rejected entries. Regeneration
+requires the target session's pending appends to reach Host before truncating
+history. A refusal during that drain preserves pending entries.
+
+
 The renderer never needs the whole JSONL file to open a session. Its
 `session.get` request may specify a zero-based exclusive `messageBefore`, a
 positive `messageLimit`, and a positive `contentLimit`. Host-core returns only

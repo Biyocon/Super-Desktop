@@ -377,7 +377,7 @@ export function registerAgentIpc({
       }
 
       try {
-        await persistenceOutbox.flush(() => host);
+        await persistenceOutbox.prepareSessionMutation(req.sessionId, () => host);
         const truncated = await host.call<{
           revision?: {
             rootUserId?: string;
