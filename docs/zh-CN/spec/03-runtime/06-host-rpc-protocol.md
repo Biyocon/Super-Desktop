@@ -312,6 +312,14 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
   已归档的活动变体会被刷新，而不是跳过。
   回合完成调用者使用它而不是
   `session.get` + `session.replaceMessages`
+- `session.deleteMessage({ sessionId, messageId })` 删除一条非用户记录，
+  或删除用户提示及下一条用户提示之前的记录。保留归档修订系列及其余消息的回合归属。
+  目标不存在时返回 `{ ok: true, deleted: false, deletedCount: 0 }`。活动回合中的目标拒绝删除。
+- `session.retractPendingPrompt({ sessionId, userMessageId, turnId? })`
+  在所属回合停止后撤回最后一条尚未得到回复的用户提示。宿主检查持久回合归属、
+  补充输入标记及当前检查点。拒绝时返回 `{ ok: true, retracted: false,
+  removedCount: 0, reason }`，历史保持原样。成功时返回 `{ ok: true,
+  retracted: true, removedCount }`。
 - `session.listRevisions` — 列出根用户系列的线性变体
 - `session.activateRevision` — 用 `prefix + branch` 替换实时转录
   并标记根寻呼机元数据。切换前它先从持久转录本重新归档该系列的实时
@@ -319,6 +327,9 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
   归档的分支存为新变体），因此上次归档之后追加的内容不会丢失。当该系列
   存在于持久转录本中时，恢复分支之前的前缀取自转录本而非调用方。幸存
   消息保留所属的 `turn_id`
+  `requireCanonicalPrefix: true` 要求系列存在于持久转录本中。宿主拒绝活动回合
+  并且不使用上传的前缀。`returnMessages: false` 在切换后只返回 `{ ok: true }`，
+  调用方可用 `session.get` 分页读取；既有调用方默认收到 `{ messages }`。
 - `session.beginTurn`
 - `session.queuePush` / `session.queueList` / `session.queueRemove` /
   `session.queuePrioritize` / `session.queueReorder` —— Host 拥有的回合队列

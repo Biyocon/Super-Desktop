@@ -428,6 +428,17 @@ to later refresh and inference; the vendor picker does not collect them.
   An already-archived active variant is refreshed, not skipped.
   Turn-completion callers use this instead of
   `session.get` + `session.replaceMessages`
+- `session.deleteMessage({ sessionId, messageId })` deletes a non-user row
+  or a user prompt and the rows up to the next user prompt. It preserves
+  archived revision families and surviving turn attribution. An unknown
+  message returns `{ ok: true, deleted: false, deletedCount: 0 }`. An existing
+  target in a running turn is refused.
+- `session.retractPendingPrompt({ sessionId, userMessageId, turnId? })`
+  retracts a final unanswered user prompt after its owning turn stops. Host
+  checks durable turn attribution, steering, and any in-flight checkpoint.
+  A refusal returns `{ ok: true, retracted: false, removedCount: 0, reason }`
+  and preserves history. On success it returns `{ ok: true, retracted: true,
+  removedCount }`.
 - `session.listRevisions` — list linear variants for a root user family
 - `session.activateRevision` — replace live transcript with `prefix + branch`
   and stamp root pager metadata. Before the switch it re-archives the live
@@ -437,6 +448,11 @@ to later refresh and inference; the vendor picker does not collect them.
   last archive is lost. When the family is present in the durable transcript,
   the prefix in front of the restored branch is taken from there rather than
   from the caller. Surviving messages keep their owning `turn_id`
+  With `requireCanonicalPrefix: true`, Host requires the family in the durable
+  transcript, refuses a running turn, and never uses an uploaded prefix.
+  `returnMessages: false` returns only `{ ok: true }` after the switch, so the
+  caller can load a bounded display window via `session.get`. The return
+  value defaults to `{ messages }` for existing callers.
 - `session.beginTurn({ sessionId, providerId?, modelId?, sessionMessageId? })` —
   starts one durable turn. When `sessionMessageId` is present, host-core
   atomically verifies that the queued collaboration delivery targets this

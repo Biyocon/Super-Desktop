@@ -12840,6 +12840,18 @@ are withdrawn with ADR 0165.
   verify that an interrupted transfer archives each rejected message once.
 - **Command**: `pnpm test:e2e:boot`.
 
+#### E2E-SESSION-large-history-mutations
+
+- **Steps**: Build a transcript with more than 64 MiB of unique screenshot
+  data using individual appends. Attempt a legacy full upload, then retract an
+  unanswered prompt, switch an archived revision by ID, and delete that turn.
+  Restart Host and read the surviving images by page.
+- **Expected**: The oversized upload is refused. The ID requests stay below
+  512 bytes, running-turn deletion is refused, and all retained image payloads
+  and original JSON mirror strings survive. Repeated deletion and retraction
+  are no-ops.
+- **Command**: `pnpm test:e2e:history-mutations`.
+
 #### E2E-SESSION-upstream-tool-images
 
 - **Steps**: Open an upstream image transcript after a Host restart. Request
