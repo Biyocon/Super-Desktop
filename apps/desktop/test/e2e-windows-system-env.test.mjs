@@ -24,7 +24,14 @@ test("skips empty or missing values", () => {
 });
 
 test("owned Harness Conductor E2E builds its child environment with the helper", () => {
+  // The runner is a top-level script with side effects, so it cannot be imported.
+  // Check the env literal itself, without comments, rather than the whole file.
   const runner = readFileSync(new URL("../../../scripts/e2e-harness-conductor.mjs", import.meta.url), "utf8");
-  assert.match(runner, /\.\.\.windowsSystemEnv\(originalEnv\)/);
+  const literals = [...runner.matchAll(/const env = \{ HOME: home,[\s\S]*?\};/g)].map(match => match[0]);
+  assert.equal(literals.length, 1, "exactly one owned child env literal");
+  const code = literals[0].replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(code, /^\s*\.\.\.windowsSystemEnv\(originalEnv\),\s*$/m);
   assert.doesNotMatch(runner, /originalEnv\.SystemRoot|originalEnv\.WINDIR/);
+  assert.match(runner, /new HostProcess\(\{[^}]*\benv\b/, "the host receives that env");
+  assert.match(runner, /await launch\(env\)/, "Electron receives that env");
 });
