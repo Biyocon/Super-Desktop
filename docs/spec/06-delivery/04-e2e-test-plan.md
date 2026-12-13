@@ -26,7 +26,8 @@ generated-pet quality remain unaccepted; physical multi-monitor/disconnect is de
 
 - **Preconditions:** Candidate builds; task-owned profiles, metadata, data, agents
   and fixture repository; loopback SSE only; cached pinned Docker image. No live
-  provider, existing credentials or active user application.
+  provider, existing credentials or active user application. On Windows the
+  owned environment keeps SystemRoot and WINDIR whatever their spelling.
 - **Steps:** Use the visible Conductor form for read-only analysis and harmless
   implementation. Inspect source-bound Gate-C consent, then separately answer
   the real file-tool permission once. Open workers, gates and reports by native
