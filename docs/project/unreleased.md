@@ -13,6 +13,9 @@
 - Capture input material as the file's lines joined by LF instead of the host
   Read window (`[path#TAG]` header and `N:` prefixes), so critic excerpts for a
   cited line N show file line N. Malformed or empty windows are refused.
+- Pin the released Harness rc.7 (`e7f3918e21`) instead of the earlier rc.7
+  revision `879ab27bdd`. The vendored engine differs only by its host-plugin event
+  declaration; gate behaviour and record format 5 are unchanged.
 - UI has nine locale catalogs. Local API-chain, real Docker verification,
   component/controller and isolated native whole-app checks pass. Final committed
   candidate/fork qualification remains required. No live-model acceptance is claimed.
