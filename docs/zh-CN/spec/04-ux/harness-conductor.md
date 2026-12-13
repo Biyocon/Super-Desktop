@@ -25,8 +25,8 @@ Devil’s Advocate、Headsman、Auditor、Integrator 和 The Arbiter 头像，�
 资料路径。实现还必须选择允许写入的路径与固定验证命令 ID。多项字段每行一项；路径
 相对仓库并使用 `/`，不允许通配符、父目录跳转、别名或 `.git`。main、runtime 与 host
 独立验证委托；renderer 不能选择可执行文件、镜像、项目路径或 provider 凭据。
-每个输入资料路径通过 host Read 工具完整读取，并以文件的 LF 规范化文本保存，
-不含 Read 头部或行号前缀，因此引擎截取的第 N 行即文件第 N 行。读取被截断、
+每个输入资料路径通过 host Read 工具完整读取，并以用 LF 连接的文件各行保存，
+不含 Read 头部、行号前缀或末尾换行，因此引擎截取的第 N 行即文件第 N 行。读取被截断、
 裁剪、格式异常或为空时拒绝该委托（`CONDUCTOR_MATERIAL_INCOMPLETE`）。
 
 首个固定命令为 `node-tests`，使用本地已有、摘要锁定的 Linux Node 镜像及

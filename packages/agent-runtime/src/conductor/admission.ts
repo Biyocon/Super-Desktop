@@ -35,9 +35,11 @@ function texts(value: unknown, max: number, minimum = 0): string[] {
 }
 /**
  * Decode a complete host Read window (`[path#TAG]` header, then one `N:` line
- * per file line) into the file's LF-normalized text. Intake material is cited
+ * per file line) into the file's lines joined by LF. Intake material is cited
  * by file line number, so the captured text must have no header or prefixes:
- * otherwise every runtime-owned critic excerpt is shifted by one line.
+ * otherwise every runtime-owned critic excerpt is shifted by one line. The
+ * window does not record whether the file ends with a newline, so the text has
+ * no terminal newline; line numbers and excerpts are unaffected.
  * Anything other than an exact, gap-free window fails closed.
  */
 export function decodeReadWindow(window: string, lineCount: unknown): string {
