@@ -112,7 +112,7 @@ export function providerFixture({ currentAuditHash, requests, outcomes, faults, 
           material_ids: [material.id], blockers: [], assumptions: [], limitations: ["Fixture responses do not prove live-model quality."] };
         if (identity.mode === "producer") value.candidate = { version: "v1", deliverable: "answer", content: "The owned fixture says before.",
           criteria: run.acceptanceCriteria.map(criterion => ({ criterion, outcome: "Owned source read." })), material_ids: [material.id],
-          material_spans: [{ material_id: material.id, start_line: 1, end_line: 2 }], assumptions: [], limitations: [] };
+          material_spans: [{ material_id: material.id, start_line: 1, end_line: 1 }], assumptions: [], limitations: [] };
         else value.candidate_hash = run.reportCandidates.at(-1).hash;
         return complete(response, value);
       }
