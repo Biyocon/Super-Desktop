@@ -3,13 +3,14 @@
 ## Qualification boundary
 
 This is local-fixture evidence, not live-model acceptance. The unchanged MIT
-Harness engine is revision `879ab27bdd22203675d6f0cc678652779fc089cd`, package
-`0.1.0-rc.7`, record format 5. The fork base is
-`5899fe3dee7d59a52de8a2223cf444b68ff6109c` (tree
-`aab5aa13aa133ceca33fbcb8fa0e914b7d707c64`). Committed candidate
-`0aa2c6b766b8793016ddfa157e94b170640e6a3c` (tree
-`1e91989540487f6af5e5c96b350dbb4443be4f38`) passed native acceptance with a clean
-worktree. Its [redacted receipt](../../evidence/harness-conductor/candidate.json)
+Harness engine is revision `e7f3918e214e509a9e8e453e751bd9e085407c2d`, the
+released package `0.1.0-rc.7`, record format 5. Committed candidate
+`43420faa5adcefee11e160765b9d30419e350012` (tree
+`fb18c225df7d789fc08fda502244d4dd9e998ee3`) on main
+`5ab5868a9abb829fe6b05316522fcba73a6bc6e6` (tree
+`4100cc08d6ee004746a0bd6ee209a70d713a2aa3`) passed native acceptance with a clean
+worktree on 13 December 2026. The previous receipt covered engine revision
+`879ab27bdd` on candidate `0aa2c6b766`. The current [redacted receipt](../../evidence/harness-conductor/candidate.json)
 pins measured hashes and no-replay outcomes. Final PR integration and normal
 fork landing are recorded separately; local acceptance is not remote delivery.
 
