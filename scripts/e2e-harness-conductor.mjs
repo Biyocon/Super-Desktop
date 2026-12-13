@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertDesktopBuild, resolveElectronBinary } from "./e2e/boot.mjs";
 import { installNodeGuard, pinnedImage, providerFixture, sha256 } from "./e2e/harness-conductor-fixture.mjs";
+import { windowsSystemEnv } from "./e2e/windows-system-env.mjs";
 
 const [hostBinary, docker, image, scratch, ...extra] = process.argv.slice(2);
 assert.ok(hostBinary && docker && scratch && !extra.length, "Four explicit arguments required: hostBinary docker cachedImage scratch");
@@ -39,7 +40,7 @@ const result = { fixtureOnly: true, liveModelAccepted: false, nativeElectronAcce
 let server, preparer, owned, main, failure, launchNumber = 0;
 const git = (...args) => execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: repo, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
 async function fingerprint() {
-  const scopes = ["apps/desktop/electron", "apps/desktop/src", "packages/conductor-runtime", "packages/agent-runtime/src", "packages/host-runtime/src", "packages/shared/src", "packages/i18n/src/conductor", "crates/host-core/src", "scripts/e2e-harness-conductor.mjs", "scripts/e2e/harness-conductor-fixture.mjs"];
+  const scopes = ["apps/desktop/electron", "apps/desktop/src", "packages/conductor-runtime", "packages/agent-runtime/src", "packages/host-runtime/src", "packages/shared/src", "packages/i18n/src/conductor", "crates/host-core/src", "scripts/e2e-harness-conductor.mjs", "scripts/e2e/harness-conductor-fixture.mjs", "scripts/e2e/windows-system-env.mjs"];
   const files = [...new Set((git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...scopes)).split("\0").filter(Boolean))].sort();
   const hashes = {};
   for (const file of files) { try { const stat = await lstat(join(repo, file)); hashes[file] = stat.isFile() ? sha256(await readFile(join(repo, file))) : "not-regular"; } catch (error) { if (error.code !== "ENOENT") throw error; hashes[file] = "deleted"; } }
@@ -388,7 +389,7 @@ try {
     TMPDIR: temp, TMP: temp, TEMP: temp, PATH: [dirname(process.execPath), dirname(docker)].join(delimiter),
     PI_DESKTOP_DATA_DIR: data, PI_DESKTOP_HOST_BIN: resolve(hostBinary), PI_DESKTOP_AGENTS_DIR: agents, ELECTRON_RENDERER_URL: "",
     HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1",
-    ...(originalEnv.SystemRoot ? { SystemRoot: originalEnv.SystemRoot } : {}), ...(originalEnv.WINDIR ? { WINDIR: originalEnv.WINDIR } : {}),
+    ...windowsSystemEnv(originalEnv),
     ...(process.platform === "linux" ? Object.fromEntries(["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"].filter(key => originalEnv[key]).map(key => [key, originalEnv[key]])) : {}) };
   // HostProcess itself merges process.env: sanitize this runner as well as child
   // env before importing any application transport. Never inherit tokens/proxies.
