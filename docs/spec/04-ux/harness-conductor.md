@@ -86,7 +86,11 @@ gate-question table (D4) and where each defect class returns or escalates. Gate
 text is shown in Chinese for Chinese interfaces and in English otherwise; Danish
 exists in the table but is not a shipped interface language. A step is marked
 passed only when a recorded gate decision passed it, and the connector after it
-is drawn as passed only then; a completed worker alone never marks a step. The
+is drawn as passed only then; a completed worker alone never marks a step. At
+analysis Gate C the producer and the critic are separate steps, told apart by the
+record's analysis mode. The step the run is on is current even if it passed
+before: a rework that returns to it is being redone, and later steps show as
+pending until they pass again. The
 current step carries `aria-current="step"` and a larger portrait of the active
 role (#56). Stages the profile skips are listed with the engine's reason. The view
 only reads the record format the model describes (format 5).

@@ -129,4 +129,29 @@ describe("observational Harness projection", () => {
     source.checkpoint = { ...source.checkpoint, reportCandidates: [candidate] } as unknown as typeof source.checkpoint;
     expect(projectConductor(source, []).reports.find(report => report.kind === "candidate")?.deliverable).toBe("report-candidate");
   });
-});
+  it("keeps the producer and critic steps at analysis Gate C apart", () => {
+    const source = loaded();
+    const producerPass = { kind: "evaluated", gate: "C", stage: "devils-advocate", decision: "pass", basis: ["Recorded"], evidenceReviewed: [], stateUpdate: "advance",
+      analysis: { mode: "producer", childId: "child-producer" } };
+    source.checkpoint = { ...source.checkpoint, admission: { ...source.checkpoint.admission, entry: "devils-advocate" },
+      currentStage: "devils-advocate", analysisMode: "producer", history: [] } as unknown as typeof source.checkpoint;
+    let process = projectConductor(source, []).process;
+    expect(process?.steps.map(step => [step.gate, step.mode, step.state])).toEqual([
+      ["C", "producer", "current"], ["C", "critic", "pending"], ["E", "specialist", "pending"], ["G", "specialist", "pending"],
+    ]);
+    source.checkpoint = { ...source.checkpoint, analysisMode: "critic", history: [producerPass] } as unknown as typeof source.checkpoint;
+    process = projectConductor(source, []).process;
+    expect(process?.steps.map(step => [step.mode, step.state])).toEqual([["producer", "passed"], ["critic", "current"], ["specialist", "pending"], ["specialist", "pending"]]);
+  });
+  it("shows a stage that a rework returned to as current, not as its earlier pass", () => {
+    const source = loaded();
+    const passA = { kind: "evaluated", gate: "A", stage: "detective", decision: "pass", basis: ["Recorded"], evidenceReviewed: [], stateUpdate: "advance" };
+    const reworkC = { kind: "evaluated", gate: "C", stage: "devils-advocate", decision: "rework", defectClass: "report", nextStage: "detective",
+      basis: ["Recorded"], evidenceReviewed: [], stateUpdate: "return", analysis: { mode: "critic", childId: "child-critic" } };
+    source.checkpoint = { ...source.checkpoint, currentStage: "detective", analysisMode: "producer", history: [passA, reworkC] } as unknown as typeof source.checkpoint;
+    expect(projectConductor(source, []).process?.steps.map(step => [step.stage, step.state])).toEqual([
+      ["detective", "current"], ["devils-advocate", "rework"], ["auditor", "pending"], ["arbiter", "pending"],
+    ]);
+    source.checkpoint = { ...source.checkpoint, currentStage: "devils-advocate", analysisMode: "critic", history: [passA, reworkC, passA] } as unknown as typeof source.checkpoint;
+    expect(projectConductor(source, []).process?.steps.map(step => step.state)).toEqual(["passed", "current", "pending", "pending"]);
+  });});
