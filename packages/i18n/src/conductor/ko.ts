@@ -102,5 +102,12 @@ export const conductorKo = {
   effectProfile: "허용된 영향 프로필",
   approve: "이 정확한 기준 상태 승인",
   deny: "이 기준 상태 거부",
+  entryHint: "The Conductor가 이 위임과 자료를 읽고 작업을 시작하기 전에 첫 전문가를 선택합니다.",
+  entry: "시작 단계",
+  entryRationale: "The Conductor의 근거",
+  deliverable: "산출물",
+  deliverables: { answer: "답변", recommendations: "권고안" },
+  entryChosenBy: { conductor: "엔진의 접수 계약에 따라 The Conductor가 선택함", fixed: "The Conductor가 시작 단계를 선택하기 전에 기록된 고정 시작" },
+  intakeChoice: "The Conductor의 접수 선택(정확한 응답)",
   none: "없음",
 } satisfies ConductorCatalog;

@@ -74,6 +74,12 @@ export function ConductorRunView({ history, busy, engineAvailable, onResume, onC
       <p className="conductor-objective">{projection.objective}</p>
       <dl>
         <Value label={t("conductor.purpose")}>{t(`conductor.${projection.purpose}`)}</Value>
+        {projection.entry && <Value label={t("conductor.entry")}>
+          <Stage stage={projection.entry.stage} />
+          {projection.entry.deliverable && <span> · {t("conductor.deliverable")}: {t(`conductor.deliverables.${projection.entry.deliverable}`)}</span>}
+          <p>{t(`conductor.entryChosenBy.${projection.entry.chosenBy}`)}</p>
+        </Value>}
+        {projection.entry && <Value label={t("conductor.entryRationale")}>{projection.entry.rationale}</Value>}
         <Value label={t("conductor.motorStatus")}><ConductorStatus value={projection.motorStatus} /></Value>
         {projection.arbiterDecision && <Value label={t("conductor.reportKinds.decision")}><strong>{projection.arbiterDecision.outcome.toUpperCase()}</strong><Lines items={projection.arbiterDecision.basis} /></Value>}
         <Value label={t("conductor.currentStage")}><Stage stage={projection.currentStage} /></Value>
@@ -88,6 +94,10 @@ export function ConductorRunView({ history, busy, engineAvailable, onResume, onC
         <Value label={t("conductor.excludedPaths")}><Lines items={projection.excludedPaths} /></Value>
         <Value label={t("conductor.acceptanceCriteria")}><Lines items={projection.acceptanceCriteria} /></Value>
       </dl></ConductorDisclosure>
+      {projection.entry?.response && <ConductorDisclosure title={t("conductor.intakeChoice")}><dl>
+        <Value label={t("conductor.coordinator")}>{projection.entry.modelId}</Value>
+        <Value label={t("conductor.output")}><pre>{projection.entry.response}</pre></Value>
+      </dl></ConductorDisclosure>}
       <h4>{t("conductor.workers")}</h4>
       {!projection.workers.length && <p>{t("conductor.noWorkers")}</p>}
       <div className="conductor-workers">{projection.workers.map(worker => <Panel key={worker.dispatchId}>

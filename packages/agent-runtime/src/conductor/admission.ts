@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
-  admitIntake, canonicalAbsolute, captureIntakeMaterial, mintRunId, containsPath, createRun,
+  canonicalAbsolute, captureIntakeMaterial, mintRunId, containsPath, createRun,
   parseRun, serializeRun, type ConductorRun,
 } from "@pi-desktop/conductor-runtime/engine";
 import { captureMandate, createQualityCatalog, type CapturedMandate, type QualityCatalog, type QualityCommandDefinition } from "@pi-desktop/conductor-runtime/adapter";
+import { admitConductorSelection, type ConductorIntakeSelector } from "./intake-selection.js";
 import type { ConductorHost } from "./store.js";
+
+/** Owner-fixed limits recorded on every Desktop run. */
+export const conductorRunConstraints = ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."];
 
 export type ConductorStartInput = {
   requestId: string;
@@ -76,7 +80,12 @@ export function parseStart(value: unknown): ConductorStartInput {
     acceptanceCriteria: texts(raw.acceptanceCriteria, 32, 1), materialPaths: texts(raw.materialPaths, 16),
   };
 }
-export async function admitRun(host: ConductorHost, input: ConductorStartInput, signal: AbortSignal = new AbortController().signal): Promise<{ run: ConductorRun; mandate: CapturedMandate; catalog: QualityCatalog; intake: Record<string, unknown> }> {
+/**
+ * Capture the owner's mandate and materials, then let The Conductor choose the
+ * entry (D8). The selection passes the engine's shared run-request validation
+ * before a run exists; a refused selection creates no run.
+ */
+export async function admitRun(host: ConductorHost, input: ConductorStartInput, select: ConductorIntakeSelector, signal: AbortSignal = new AbortController().signal): Promise<{ run: ConductorRun; mandate: CapturedMandate; catalog: QualityCatalog; intake: Record<string, unknown> }> {
   signal.throwIfAborted();
   const catalog = createQualityCatalog(input.qualityCommands.map(({ id, image, argv, requiredGates, timeoutMs, outputLimitBytes }) => ({ id, image, argv, requiredGates, timeoutMs, outputLimitBytes })));
   const source = object(await host.call("conductorStore.captureSource", { sessionId: input.sessionId, allowedPaths: input.allowedPaths }));
@@ -117,16 +126,21 @@ export async function admitRun(host: ConductorHost, input: ConductorStartInput, 
     materials.push(captureIntakeMaterial(path, decodeReadWindow(content.content, content.lineCount)));
   }
   signal.throwIfAborted();
+  const owner = { sessionId: input.sessionId, objective: input.objective, purpose: input.purpose, scope: snapshot.scope,
+    allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, acceptanceCriteria: input.acceptanceCriteria,
+    constraints: conductorRunConstraints };
+  const selection = await select(owner, materials, signal);
+  signal.throwIfAborted();
+  const admitted = admitConductorSelection(selection.response, owner, materials);
   const run = createRun(mintRunId(), {
     ownerSessionId: sessionId, objective: input.objective, authority: { owner: sessionId },
-    admission: admitIntake({ purpose: input.purpose, entry: "detective", ...(input.purpose === "analysis" ? { deliverable: "answer" } : {}),
-      rationale: "Explicit owner Conductor entry; no inferred chat or Task authority.", scopeSources: ["current-request"] }, materials),
+    admission: admitted.admission,
     scope: snapshot.scope, allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, sourceBaseline: snapshot.sourceBaseline,
-    acceptanceCriteria: input.acceptanceCriteria,
+    acceptanceCriteria: admitted.acceptanceCriteria,
     ownerCapabilities: { allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, qualityCommandIds: snapshot.qualityCommandIds },
-    constraints: ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."],
+    constraints: admitted.constraints,
   });
   parseRun(serializeRun(run));
   return { run, mandate, catalog, intake: { request: input, mandate: snapshot, sourceFingerprint: source.fingerprint,
-    provenance: { sessionId, eventIndex: 0, ledger: "conductor-entry" }, materials } };
+    provenance: { sessionId, eventIndex: 0, ledger: "conductor-entry" }, materials, selection } };
 }

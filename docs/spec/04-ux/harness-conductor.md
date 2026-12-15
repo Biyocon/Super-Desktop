@@ -49,6 +49,26 @@ Read permission. Existing ordinary chat work and another active Conductor entry
 block a competing start. The host remains authoritative even if UI metadata is
 stale.
 
+## Start at The Conductor
+
+Every run starts at The Conductor. After the mandate and material are captured,
+and before any run exists, The Conductor makes one call without tools and with
+exact context. Its instructions and selection fields come from the pinned
+engine's intake contract (D8), not from a Desktop copy. It returns purpose,
+entry (Detective, Strategist or Devil's Advocate), the analysis deliverable,
+a rationale, its scope sources and any plan the owner supplied. The owner's purpose is authority: a
+different purpose is refused (`CONDUCTOR_INTAKE_PURPOSE_MISMATCH`), and the
+selection cannot add paths, criteria or constraints. The engine's shared
+run-request validation admits the selection; a refused selection or invalid
+output creates no run (`CONDUCTOR_INTAKE_SELECTION_INVALID`,
+`CONDUCTOR_INTAKE_OUTPUT_INVALID_JSON`). Cancelling the pending entry also
+cancels this call. The exact response, model and usage are saved with the
+run's intake and never replayed on reopen or resume.
+
+The run view shows where the run started, the deliverable, The Conductor's
+reason and the exact response. A run saved before this change keeps its fixed
+Detective entry and is labelled as such.
+
 ## Process and evidence
 
 The selected run shows its actual host lifecycle, engine status, current stage

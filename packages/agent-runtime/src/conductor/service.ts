@@ -5,6 +5,7 @@ import type { SubagentThinkingLevel } from "@pi-desktop/shared";
 import type { RuntimeProviderConfig } from "../provider-binding.js";
 import { admitRun, object, parseStart } from "./admission.js";
 import { ExecutionConsent, type ExecutionConsentAnswer } from "./consent.js";
+import { createConductorIntakeSelector } from "./intake-selection.js";
 import { createConductorProvider } from "./provider.js";
 import { projectConductor, readConductorEvents } from "./projection.js";
 import type { EngineProvenance } from "./loader.js";
@@ -79,7 +80,8 @@ export class ConductorService {
     const reservation = this.reserve(input.sessionId, input.requestId);
     let leasedRun: string | undefined;
     try {
-      const admitted = await admitRun(this.options.host, input, reservation.controller.signal);
+      const select = createConductorIntakeSelector({ provider: launch.provider, thinkingLevel: launch.thinkingLevel });
+      const admitted = await admitRun(this.options.host, input, select, reservation.controller.signal);
       const intake = { ...admitted.intake, engine: this.options.provenance };
       this.admissionReady(reservation);
       for (let attempt = 0; attempt < 16; attempt++) {

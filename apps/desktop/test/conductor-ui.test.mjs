@@ -117,3 +117,25 @@ test("chat surface exposes one session-keyed entry before empty/transcript branc
   assert.ok(surface.indexOf("<ConductorPanel") < surface.indexOf("{showEmptyState ?"), "new empty chats must not require an ordinary model message first");
   assert.doesNotMatch(pane, /ConductorPanel/, "retained hidden panes must not duplicate the process surface");
 });
+
+test("run view shows the entry The Conductor chose, with its reason and exact response", async t => {
+  const f = await fixture(t), record = history();
+  record.projection.entry = { stage: "devils-advocate", deliverable: "recommendations", rationale: "The owner supplied a plan to challenge.",
+    chosenBy: "conductor", modelId: "fixture-model", response: '{"entry":"devils-advocate"}' };
+  await f.render(h(f.ConductorRunView, { history: record, busy: false, engineAvailable: true, onResume() {}, onCancel() {}, onAnswer() {} }));
+  const text = f.container.textContent;
+  assert.ok(text.includes("conductor.entry")); assert.ok(text.includes("conductor.roles.devils-advocate"));
+  assert.ok(text.includes("conductor.deliverables.recommendations")); assert.ok(text.includes("conductor.entryChosenBy.conductor"));
+  assert.ok(text.includes("The owner supplied a plan to challenge."));
+  const choice = button(f.container, "conductor.intakeChoice"); assert.equal(choice.getAttribute("aria-expanded"), "false");
+  await act(async () => choice.click());
+  assert.ok(f.container.textContent.includes('{"entry":"devils-advocate"}')); assert.ok(f.container.textContent.includes("fixture-model"));
+});
+
+test("runs from before The Conductor chose entries are labelled as a fixed entry without an intake disclosure", async t => {
+  const f = await fixture(t), record = history();
+  record.projection.entry = { stage: "detective", deliverable: "answer", rationale: "Explicit owner Conductor entry; no inferred chat or Task authority.", chosenBy: "fixed" };
+  await f.render(h(f.ConductorRunView, { history: record, busy: false, engineAvailable: true, onResume() {}, onCancel() {}, onAnswer() {} }));
+  assert.ok(f.container.textContent.includes("conductor.entryChosenBy.fixed"));
+  assert.ok(!descendants(f.container).some(node => node.tagName === "BUTTON" && node.textContent.includes("conductor.intakeChoice")));
+});

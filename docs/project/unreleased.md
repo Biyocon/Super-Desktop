@@ -16,6 +16,11 @@
 - Pin the released Harness rc.7 (`e7f3918e21`) instead of the earlier rc.7
   revision `879ab27bdd`. The vendored engine differs only by its host-plugin event
   declaration; gate behaviour and record format 5 are unchanged.
+- Start every run at The Conductor (D8): one tool-less call chooses entry,
+  deliverable and sources from the pinned engine's intake contract, the engine's
+  shared run-request validation admits it, and the owner's purpose cannot be
+  changed. The run view shows the chosen entry, reason and exact response;
+  older runs keep their fixed Detective entry.
 - Pin the engine of the released Conductor plugin 0.1.0-rc.8 (`3756a4953d`).
   It adds read-only process exports and shared run-request validation that later
   changes use for the process view and The Conductor's own intake. Its packages

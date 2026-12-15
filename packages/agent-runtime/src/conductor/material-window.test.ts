@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { admitRun, decodeReadWindow } from "./admission.js";
+import type { ConductorIntakeSelector } from "./intake-selection.js";
 import type { ConductorHost } from "./store.js";
 
 // The host Read tool renders `[path#TAG]` plus `N:` prefixes. Intake material is
@@ -44,9 +45,11 @@ it("admitRun captures raw file text so critic line spans address the real lines"
         lineCount: 5, totalLines: 5, content: window } } as T;
       throw new Error(`Unexpected external call: ${method}`);
     } };
+    const select: ConductorIntakeSelector = async () => ({ contractVersion: 1, dispatchId: "intake-dispatch", workerId: "intake-worker", modelId: "fixture",
+      status: "completed", turns: 1, response: { purpose: "analysis", entry: "detective", deliverable: "answer", rationale: "Fixture intake.", scopeSources: ["current-request"] } });
     const { run } = await admitRun(host, { requestId: randomUUID(), sessionId: "owned-material", projectPath: root, purpose: "analysis",
       objective: "Check README.", scope: ["README.md"], allowedPaths: [], excludedPaths: [], acceptanceCriteria: ["Cites README.md."],
-      materialPaths: ["README.md"], qualityCommands: [] });
+      materialPaths: ["README.md"], qualityCommands: [] }, select);
     const material = run.admission.materials.find(item => item.selector === "README.md");
     expect(material?.content.split("\n")[4]).toBe("`calc.js` exports `add(a, b)`.");
     expect(material?.content.startsWith("# Conductor UI test")).toBe(true);
