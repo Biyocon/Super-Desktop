@@ -8,7 +8,7 @@ import { build } from "esbuild";
 const root = dirname(fileURLToPath(import.meta.url));
 const vendor = resolve(root, "vendor");
 const manifest = JSON.parse(readFileSync(resolve(vendor, "manifest.json"), "utf8"));
-if (manifest.revision !== "e7f3918e214e509a9e8e453e751bd9e085407c2d" || manifest.packageVersion !== "0.1.0-rc.7" || manifest.license !== "MIT") throw new Error("CONDUCTOR_SOURCE_INCOMPATIBLE");
+if (manifest.revision !== "3756a4953d074f2f39ccd02a7884b827128a7a46" || manifest.packageVersion !== "0.1.0-rc.7" || manifest.license !== "MIT") throw new Error("CONDUCTOR_SOURCE_INCOMPATIBLE");
 const actual = readdirSync(vendor, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => resolve(entry.parentPath, entry.name));
 const expected = new Set([resolve(vendor, "manifest.json")]);
 for (const item of manifest.files) {

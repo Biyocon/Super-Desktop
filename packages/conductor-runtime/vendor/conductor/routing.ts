@@ -67,6 +67,34 @@ export function reworkTarget(defectClass: DefectClass, stage: ConductorStage): C
 }
 
 /**
+ * The defect class an implementation stage reports when its rework names no
+ * scope or plan change request.
+ * @param stage - a gated implementation stage.
+ * @returns the stage's own defect class.
+ */
+export function stageDefectClass(stage: ConductorStage): DefectClass {
+  switch (stage) {
+    case 'detective':
+      return 'scope'
+    case 'strategist':
+    case 'devils-advocate':
+      return 'plan'
+    case 'headsman':
+    case 'auditor':
+      return 'implementation'
+    case 'integrator':
+    case 'arbiter':
+      return 'delivery'
+    /* v8 ignore start -- callers pass only gated stages; non-gated stages own no rework class. */
+    case 'intake':
+    case 'ralph':
+    case 'closeout':
+    case 'report-complete':
+      throw new Error(`stage "${stage}" owns no rework defect class`)
+    /* v8 ignore stop */
+  }
+}
+/**
  * One routed gate: the decision, the defect class (on `rework`), and the stage
  * to route to (on `pass` and `rework`). `escalate` and `abort` carry no
  * successor stage — the run parks for an owner decision or stops.

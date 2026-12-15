@@ -1,7 +1,12 @@
 /** Validation and hashing for a future, candidate-bound analysis challenge. */
 import { z } from 'zod'
-import { contentHash } from './intake.ts'
+import { analysisReworkTarget, contentHash } from './intake.ts'
 import type { ConductorEntry, ConductorMaterialId, ReportDeliverable, SpecialistProblem } from './types.ts'
+
+/** Defect classes a critic may name when the candidate does not hold. */
+export const ANALYSIS_CHALLENGE_DEFECTS = ['scope', 'plan', 'report'] as const
+/** A defect class a critic may name. */
+export type AnalysisChallengeDefect = typeof ANALYSIS_CHALLENGE_DEFECTS[number]
 
 const normalized = z.string().min(1).refine(value => value.trim() === value)
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
@@ -28,7 +33,7 @@ const fields = {
 /** Strict structured output for a critic; only a failed challenge carries a defect class. */
 export const ANALYSIS_CHALLENGE_SCHEMA = z.discriminatedUnion('conclusion', [
   z.strictObject({ ...fields, conclusion: z.literal('holds') }),
-  z.strictObject({ ...fields, conclusion: z.literal('does_not_hold'), defect: z.enum(['scope', 'plan', 'report']) }),
+  z.strictObject({ ...fields, conclusion: z.literal('does_not_hold'), defect: z.enum(ANALYSIS_CHALLENGE_DEFECTS) }),
 ])
 
 /** One validated reasoning challenge of an immutable report candidate. */
@@ -110,6 +115,23 @@ export function analysisChallengeHash(challenge: AnalysisChallenge): string {
 }
 
 /**
+ * Explain why a critic cannot name a defect for this admission, when it cannot.
+ * Scope rework needs Detective on the admitted route; plan rework needs Strategist.
+ * @param entry - admitted entry.
+ * @param deliverable - admitted analysis deliverable.
+ * @param defect - the defect the critic names.
+ * @returns the problem message, or undefined when the driver accepts the defect.
+ */
+export function criticDefectProblem(
+  entry: ConductorEntry, deliverable: ReportDeliverable, defect: AnalysisChallengeDefect,
+): string | undefined {
+  if (defect === 'scope' && entry !== 'detective') return 'Detective is not on the admitted route for scope rework'
+  if (defect === 'plan' && !(entry === 'strategist' || (entry === 'detective' && deliverable === 'recommendations'))) {
+    return 'Strategist is not on the admitted route for plan rework'
+  }
+  return undefined
+}
+/**
  * Check critic output against the dispatched candidate and prior accepted challenges.
  * @param value - untrusted structured output.
  * @param context - runtime-owned dispatch identity, materials and challenge lineage.
@@ -147,13 +169,9 @@ export function validateAnalysisChallenge(value: unknown, context: AnalysisChall
     || challenge.material_ids.some((id, index) => id !== context.materialIds[index])) {
     return report('analysis challenge requires the candidate material IDs in order')
   }
-  if (challenge.conclusion === 'does_not_hold' && challenge.defect === 'scope' && context.entry !== 'detective') {
-    return report('Detective is not on the admitted route for scope rework')
-  }
-  if (challenge.conclusion === 'does_not_hold' && challenge.defect === 'plan'
-    && !(context.entry === 'strategist' || (context.entry === 'detective' && context.deliverable === 'recommendations'))) {
-    return report('Strategist is not on the admitted route for plan rework')
-  }
+  const defectProblem = challenge.conclusion === 'does_not_hold'
+    ? criticDefectProblem(context.entry, context.deliverable, challenge.defect) : undefined
+  if (defectProblem !== undefined) return report(defectProblem)
   for (const previous of context.previous) {
     const parsedPrevious = ANALYSIS_CHALLENGE_SCHEMA.safeParse(previous.challenge)
     if (!parsedPrevious.success) return authority('stored analysis challenge is malformed')
@@ -166,8 +184,8 @@ export function validateAnalysisChallenge(value: unknown, context: AnalysisChall
     }
     if (previous.challenge.candidate_hash === challenge.candidate_hash) return authority('candidate already has an accepted challenge')
   }
+  // The critic challenges the producer's candidate, so the producer owns every other defect.
   const reworkTarget = challenge.conclusion === 'holds' ? undefined
-    : challenge.defect === 'scope' ? 'detective'
-      : challenge.defect === 'plan' ? 'strategist' : context.producer
+    : analysisReworkTarget(challenge.defect, context.producer, context.producer) as ConductorEntry
   return { challenge, hash: analysisChallengeHash(challenge), reworkTarget }
 }

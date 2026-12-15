@@ -181,6 +181,20 @@ export function reportProducer(admission: ConductorAdmission): ConductorEntry {
 }
 
 /**
+ * Resolve where an analysis rework returns.
+ * Scope and plan defects return to their owning stage, an analysis defect to the
+ * admitted report producer, and any other defect to the stage that owns the output.
+ * @param defectClass - the class of defect the rework addresses.
+ * @param reportingStage - the stage that owns the defective output.
+ * @param producer - the admitted report producer.
+ * @returns the rework target that the analysis driver records.
+ */
+export function analysisReworkTarget(defectClass: DefectClass, reportingStage: ConductorStage, producer: ConductorEntry): ConductorStage {
+  if (defectClass === 'scope') return 'detective'
+  if (defectClass === 'plan') return 'strategist'
+  return defectClass === 'analysis' ? producer : reportingStage
+}
+/**
  * Resolve causal routing for live transitions and durable-history validation.
  * @param run - current immutable admission, stage and pending repair returns.
  * @param decision - runtime decision, after per-gate budget enforcement.

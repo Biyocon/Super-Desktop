@@ -16,10 +16,15 @@ runtime evidence.
 ## Decision
 
 Reuse the unchanged MIT-licensed Harness Conductor driver at source revision
-`e7f3918e214e509a9e8e453e751bd9e085407c2d` (package `0.1.0-rc.7`, record format 5),
-the released rc.7. On 13 December 2026 it replaced the earlier rc.7 revision
-`879ab27bdd22203675d6f0cc678652779fc089cd`; the only vendored difference is the
-host-plugin event declaration in `index.ts`.
+`3756a4953d074f2f39ccd02a7884b827128a7a46` (record format 5), the source of the
+released Conductor plugin 0.1.0-rc.8. Its packages keep version `0.1.0-rc.7`, as
+in the plugin release; the revision and file hashes identify the engine. On
+15 December 2026 it replaced the released rc.7 revision
+`e7f3918e214e509a9e8e453e751bd9e085407c2d`, which on 13 December had replaced
+`879ab27bdd22203675d6f0cc678652779fc089cd`. The rc.8 sources add read-only process
+exports (process model, gate questions and intake contract) and shared run-request
+validation, and route rework through shared functions. Record format 5 and gate
+behaviour are unchanged; this pin alone does not use the new exports.
 Vendor only tracked engine sources and the existing capability/path guards with
 an exact file/hash manifest and the copyright notice. Build from these sources,
 not an ignored developer `lib` directory. Ordinary builds must not consult a

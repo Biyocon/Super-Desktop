@@ -9,7 +9,7 @@ const output = new URL("dist-bundle/", here);
 const names = ["engine.mjs", "adapter.mjs", "HARNESS-LICENSE", "ZOD-LICENSE"];
 const provenanceBytes = await readFile(new URL("provenance.json", source));
 const provenance = JSON.parse(provenanceBytes);
-if (provenance.revision !== "e7f3918e214e509a9e8e453e751bd9e085407c2d" || provenance.packageVersion !== "0.1.0-rc.7" || provenance.license !== "MIT") throw new Error("CONDUCTOR_ENGINE_INCOMPATIBLE");
+if (provenance.revision !== "3756a4953d074f2f39ccd02a7884b827128a7a46" || provenance.packageVersion !== "0.1.0-rc.7" || provenance.license !== "MIT") throw new Error("CONDUCTOR_ENGINE_INCOMPATIBLE");
 const artifacts = new Map();
 for (const name of names) {
   const bytes = await readFile(new URL(name, source));
