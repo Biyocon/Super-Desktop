@@ -4,14 +4,14 @@
   "liveModelAccepted": false,
   "nativeElectronAccepted": true,
   "passed": true,
-  "testedCommit": "6c370db2ca2d1adf03907ed0c7666c33f550b596",
-  "testedTree": "dfac21dcb01c87025b42bc7e0f0aba3854064c3a",
-  "baseCommit": "17b48f97108e7b32f8f8d18b2ecf2e5937115520",
-  "baseTree": "156ca9af04152a9ef005287acdf8ca619263a8e1",
+  "testedCommit": "3d4627450416f4d8a0a9061bbd1d1d9e7c4af3dc",
+  "testedTree": "38fefe0f539c3672a52e2e56eca89e74cea411c4",
+  "baseCommit": "13769d36211e86abcd88d5faccb7ee3b68df4d34",
+  "baseTree": "2d831ba1227aa0fb1b64b274c3be5ca1beee4d25",
   "uncommittedCandidate": false,
   "concurrentCandidateChange": false,
-  "sourceMapSha256": "46e2b513c32b7e36e779a0366ffb5430f1f79cf105ef433a79fb10de942236b3",
-  "privateRawReceiptSha256": "977ac03b9f602c6ee44653195b8b3a201b52f2c7c305c15d82bc35baea41dc6d",
+  "sourceMapSha256": "b3329719f52a8481a3915b3ccfb039a5f7f179d11ef456515e331b221a7e904c",
+  "privateRawReceiptSha256": "c99c6633aa38b48e2315d3514a4f9f7653f7490e737b387200dade494c7b9b44",
   "engine": {
     "revision": "3756a4953d074f2f39ccd02a7884b827128a7a46",
     "version": "0.1.0-rc.7",
@@ -22,7 +22,7 @@
   "imageDigest": "sha256:14078204b6bb268c107ceff6d3c43f45a888105e5c2b18b14c32b3409d93a1b0",
   "counts": {
     "loopbackProviderRequests": 18,
-    "nativeDisclosureInteractions": 41,
+    "nativeDisclosureInteractions": 43,
     "separateWriteAllowOnce": 1,
     "screenshots": 10,
     "faults": 0,
@@ -30,13 +30,13 @@
   },
   "ownedRuntimeRemoved": true,
   "runs": [
-    {"purpose": "analysis", "runId": "CON-2026-8165", "externalActionAuthorized": false},
-    {"purpose": "implementation", "runId": "CON-2026-7013", "externalActionAuthorized": false}
+    {"purpose": "analysis", "runId": "CON-2026-6822", "externalActionAuthorized": false},
+    {"purpose": "implementation", "runId": "CON-2026-1629", "externalActionAuthorized": false}
   ],
   "rendererReload": {"historyIdentical": true, "providerReplay": 0, "writeReplay": 0, "dispatchReplay": 0},
   "fullAppRelaunch": {"historyIdentical": true, "providerReplay": 0, "writeReplay": 0, "dispatchReplay": 0},
   "buildSha256": {
-    "apps/desktop/out/main/index.js": "7767bb82af3fd0c19b818453dae4f90bb882c48fab145366dfbb534ab63b7a58",
+    "apps/desktop/out/main/index.js": "cb5fc7975347915ebcb065fcab2e936231b11531074ed50e6473730a8b416769",
     "apps/desktop/out/preload/index.cjs": "e39bba6d26d35d049924b8728dc84d1c00ce9c27591d69188af10e37e749f44a",
     "packages/agent-runtime/dist/sidecar.js": "8b7a372bc373a94d6c0d43161655134a57518a268d3d3c171efe4f27130c968e",
     "packages/agent-runtime/dist/conductor/service.js": "e99b5be4862adb6843e157051cd4e74d6baf017eab6a0a42b91f4d4bdb0133dc",
@@ -46,15 +46,15 @@
   },
   "screenshotSha256": {
     "analysis-entry.png": "6f9411632eb2aa04f148549f3390c14487350877a3b99cb6410327dce209efb7",
-    "analysis-completed.png": "d945eaf97e0d75bf07b412ac01a89928d3154f132c496b78ce404c508c38793b",
-    "implementation-entry.png": "21d6302ceecffaef0a28801a6bf0e1c399b647b4cb3e494e4211065272c7a115",
-    "implementation-exact-gate-c.png": "e3a8563905cd27f19b62c66bba2cad15edc02c42e431c5d4f430f2b3a55f631a",
-    "separate-write-permission.png": "6a5bfb5939a2be2751061facb6b8a080183b707da21a37bbf1042f24b562a34e",
-    "implementation-completed.png": "25703ade704642e11f0730815c38795b0b84ebb298382151e1e4d3ebca12f71a",
-    "renderer-reload-analysis.png": "eda93c392f5fa7a865f31fbe90136995065b7e005e908fc0bc971dd4b1bfbc77",
-    "renderer-reload-implementation.png": "ab29257838205941abd50dd9e7c414b31e35cb00a2606567072e04b31a32261e",
-    "full-app-relaunch-analysis.png": "1e18b524ae777e258b38e285d2417b815c13b4592c269133a7c9dd33d3b74872",
-    "full-app-relaunch-implementation.png": "0450d060217e79f116acc94dda6949ac9bbf123566e0f425d8a0f6d81eb0dea6"
+    "analysis-completed.png": "ef5f161615824bf19e7313c64cd17cf0623ecb2dc2a0a1f03329bf3315ca9315",
+    "implementation-entry.png": "4fba6b46c7ba31e6b42ab1100076ba3050284b4dee7020fb9d07f9a228cd1b12",
+    "implementation-exact-gate-c.png": "21cc03ad09ff7d11e0f8bd88012878a3373fadde7c653ebc13dd8c37da39f85c",
+    "separate-write-permission.png": "f2baa27358ba2eb365ac6c2b957c31113d833f37073261293cb855086483c771",
+    "implementation-completed.png": "df3fbed46713a44ab72ae1395c47dc5fa1cf2b9dad4c0c73e6debb7c575cdf34",
+    "renderer-reload-analysis.png": "0e73c3b4e5dd6d1ab7b7c47e6d060e085dbd9109666b11afdd8ade5d2d327534",
+    "renderer-reload-implementation.png": "915cea72611d75c206eb05b2203e2f4ed1c45eb9beb05d70951aae3ce274fa16",
+    "full-app-relaunch-analysis.png": "0e73c3b4e5dd6d1ab7b7c47e6d060e085dbd9109666b11afdd8ade5d2d327534",
+    "full-app-relaunch-implementation.png": "915cea72611d75c206eb05b2203e2f4ed1c45eb9beb05d70951aae3ce274fa16"
   },
   "limits": [
     "No live model quality acceptance or OS-firewall claim",

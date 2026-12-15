@@ -16,6 +16,10 @@
 - Pin the released Harness rc.7 (`e7f3918e21`) instead of the earlier rc.7
   revision `879ab27bdd`. The vendored engine differs only by its host-plugin event
   declaration; gate behaviour and record format 5 are unchanged.
+- Show each run's process from the engine's process model (D7): its steps,
+  gate questions and expected deliverables (D4), deliverable kinds (D3) and
+  rework routes. A step and its connector show as passed only with a recorded
+  passing gate decision; the current step highlights the active role (#56).
 - Start every run at The Conductor (D8): one tool-less call chooses entry,
   deliverable and sources from the pinned engine's intake contract, the engine's
   shared run-request validation admits it, and the owner's purpose cannot be

@@ -78,6 +78,23 @@ the source revision, runtime version, MIT license, format 5 and artifact hashes.
 Missing or incompatible engine artifacts give a visible blocking message. There
 is no fallback to ordinary model conversation.
 
+The process view draws the run's profile (purpose, entry and deliverable) from
+the pinned engine's process model (D7), not from a Desktop copy of roles or gates.
+Each step shows its gate, role portrait, mode, deliverable kind (D3, a display
+label only), the gate's question and expected deliverable from the engine's
+gate-question table (D4) and where each defect class returns or escalates. Gate
+text is shown in Chinese for Chinese interfaces and in English otherwise; Danish
+exists in the table but is not a shipped interface language. A step is marked
+passed only when a recorded gate decision passed it, and the connector after it
+is drawn as passed only then; a completed worker alone never marks a step. At
+analysis Gate C the producer and the critic are separate steps, told apart by the
+record's analysis mode. The step the run is on is current even if it passed
+before: a rework that returns to it is being redone, and later steps show as
+pending until they pass again. The
+current step carries `aria-current="step"` and a larger portrait of the active
+role (#56). Stages the profile skips are listed with the engine's reason. The view
+only reads the record format the model describes (format 5).
+
 Workers come only from acknowledged dispatch records. Each card keeps role,
 worker identity, dispatch identity, task, mode, input hash, lifecycle and raw
 output separate. A completed worker is not a passed gate. Independent dispatches

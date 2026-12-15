@@ -328,6 +328,19 @@ async function runSession(session, purpose, testHash) {
   assert.deepEqual([projection.entry?.stage, projection.entry?.chosenBy], ["detective", "conductor"]);
   assert.equal(completed.intake.selection.dispatchId, intake[0].dispatchId);
   await wait(() => main.evaluate(`document.querySelector('.conductor-run').innerText.includes("Chosen by The Conductor")`), "visible Conductor entry choice");
+  // D7/D4/D3: the process view draws this profile from the engine model; each step passed by a recorded gate decision.
+  const steps = projection.process.steps;
+  assert.deepEqual(steps.map(step => step.gate), purpose === "analysis" ? ["A", "C", "E", "G"] : ["A", "B", "C", "D", "E", "F", "G"]);
+  for (const step of steps) {
+    assert.equal(step.state, "passed"); assert.ok(step.question?.en && step.expected?.en && step.deliverable);
+    assert.ok(checkpoint.history.some(gate => gate.kind === "evaluated" && gate.gate === step.gate && gate.stage === step.stage && gate.decision === "pass"), `Recorded pass for ${step.gate}`);
+  }
+  if (purpose === "analysis") assert.deepEqual(projection.process.skips.map(skip => [skip.gate, skip.recorded]), [["B", true], ["D", true], ["F", true]]);
+  assert.deepEqual(await main.evaluate(`[...document.querySelectorAll('.conductor-process li[data-step-state]')].map(e=>e.dataset.stepState)`), steps.map(() => "passed"));
+  assert.ok((await main.evaluate(`document.querySelector('.conductor-process').innerText`)).includes(steps[0].question.en));
+  const stepBody = await disclosure(`document.querySelector('.conductor-process .conductor-disclosure>button')`, "Enter");
+  assert.ok(stepBody.includes(steps[0].expected.en)); assert.match(stepBody, /Rework routes/);
+  outcomes.push({ kind: "native-process-view", purpose, ...ref, steps: steps.map(step => [step.gate, step.stage, step.state]) });
   await inspectRun(completed);
   await screenshot(`${purpose}-completed.png`);
   await writeFile(join(evidence, `${purpose}-history.json`), JSON.stringify(completed, null, 2));

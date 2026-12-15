@@ -40,6 +40,12 @@ precedes the run journal, so its exact response, model and usage are stored in
 the immutable intake record instead of a dispatch receipt; reading or resuming
 history never repeats it.
 
+The run view's process comes from the engine's process model and gate-question
+table, keyed by the admitted profile and read only for record format 5. The
+projection derives each step's state from recorded gate decisions alone, so the
+view cannot pass a step the engine did not pass and needs no Desktop copy of
+roles, gates or rework rules.
+
 A separate Node adapter owns specialist dispatch and external service boundaries.
 Harness owns admission, report validation, gate decisions, prerequisite order,
 rework invalidation and final outcomes. Do not implement another gate state
