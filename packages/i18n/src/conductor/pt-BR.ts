@@ -102,5 +102,12 @@ export const conductorPtBR = {
   effectProfile: "Perfil de efeitos permitidos",
   approve: "Aprovar exatamente esta linha de base",
   deny: "Rejeitar esta linha de base",
+  entryHint: "The Conductor lê este mandato e seu material e escolhe o especialista inicial antes de qualquer trabalho.",
+  entry: "Iniciado em",
+  entryRationale: "Justificativa de The Conductor",
+  deliverable: "Entregável",
+  deliverables: { answer: "Resposta", recommendations: "Recomendações" },
+  entryChosenBy: { conductor: "Escolhido por The Conductor pelo contrato de admissão do mecanismo", fixed: "Entrada fixa, registrada antes de The Conductor escolher entradas" },
+  intakeChoice: "Escolha de admissão de The Conductor (resposta exata)",
   none: "Nenhum",
 } satisfies ConductorCatalog;

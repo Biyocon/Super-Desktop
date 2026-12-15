@@ -83,6 +83,13 @@ export function providerFixture({ currentAuditHash, requests, outcomes, faults, 
       assert.equal(body.model, "fixture-model");
       const task = JSON.parse(text(body.messages.find(message => message.role === "user").content));
       response.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (task.identity?.mode === "intake") {
+        requests.push({ ...task.identity });
+        assert.equal(body.tools, undefined);
+        const { purpose } = task.mandate;
+        return complete(response, { purpose, entry: "detective", ...(purpose === "analysis" ? { deliverable: "answer" } : {}),
+          rationale: "The owner supplied no plan, so the run starts by establishing scope.", scopeSources: ["current-request"] });
+      }
       if (!task.identity?.stage) {
         assert.equal(body.tools, undefined);
         requests.push({ stage: "devils-advocate", mode: "critic", workerId: task.identity.critic_child_id });

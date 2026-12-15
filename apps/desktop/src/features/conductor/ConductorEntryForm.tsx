@@ -33,6 +33,7 @@ export function ConductorEntryForm({ commands, disabled, onStart }: {
       <SegmentedControl label={t("conductor.purpose")} value={purpose} onChange={setPurpose} options={[
         { value: "analysis", label: t("conductor.analysis") }, { value: "implementation", label: t("conductor.implementation") },
       ]} disabled={disabled} />
+      <p>{t("conductor.entryHint")}</p>
       <p>{t("conductor.linesHint")}</p>
       <Field label={t("conductor.scope")}><Textarea name="scope" required rows={2} maxLength={32768} value={scope} onChange={event => setScope(event.target.value)} /></Field>
       {purpose === "implementation" && <Field label={t("conductor.allowedPaths")}><Textarea name="allowedPaths" required rows={2} maxLength={32768} value={allowedPaths} onChange={event => setAllowedPaths(event.target.value)} /></Field>}

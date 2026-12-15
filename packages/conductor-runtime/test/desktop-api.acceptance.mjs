@@ -11,6 +11,7 @@ import { createRequire, register } from "node:module";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { windowsSystemEnv } from "../../../scripts/e2e/windows-system-env.mjs";
 
 const [hostBinary, docker, cachedImage, scratch, ...extra] = process.argv.slice(2);
 const pinnedImage = "sha256:14078204b6bb268c107ceff6d3c43f45a888105e5c2b18b14c32b3409d93a1b0";
@@ -83,7 +84,7 @@ try {
   const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
     XDG_DATA_HOME: home, TMPDIR: home, TMP: home, TEMP: home, PATH: [dirname(process.execPath), dirname(docker)].join(delimiter),
     HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1",
-    ...(originalEnv.SystemRoot ? { SystemRoot: originalEnv.SystemRoot } : {}), ...(originalEnv.WINDIR ? { WINDIR: originalEnv.WINDIR } : {}) };
+    ...windowsSystemEnv(originalEnv) };
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, env); process.chdir(home);
   const { currentAuditHash } = await import("../dist/engine.mjs");
@@ -97,6 +98,13 @@ try {
       assert.equal(body.model, "fixture-model");
       const task = JSON.parse(text(body.messages.find(message => message.role === "user").content));
       response.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (task.identity?.mode === "intake") {
+        providerCalls.push({ ...task.identity });
+        assert.equal(body.tools, undefined);
+        const { purpose } = task.mandate;
+        return complete(response, { purpose, entry: "detective", ...(purpose === "analysis" ? { deliverable: "answer" } : {}),
+          rationale: "The owner supplied no plan, so the run starts by establishing scope.", scopeSources: ["current-request"] });
+      }
       // Reuse the established service fixture's exact report contracts, over real SSE.
       if (!task.identity?.stage) {
         assert.equal(body.tools, undefined);
@@ -127,7 +135,7 @@ try {
           material_ids: [material.id], blockers: [], assumptions: [], limitations: ["Fixture responses do not prove live-model quality."] };
         if (identity.mode === "producer") value.candidate = { version: "v1", deliverable: "answer", content: "The owned fixture says before.",
           criteria: run.acceptanceCriteria.map(criterion => ({ criterion, outcome: "Owned source read." })), material_ids: [material.id],
-          material_spans: [{ material_id: material.id, start_line: 1, end_line: 2 }], assumptions: [], limitations: [] };
+          material_spans: [{ material_id: material.id, start_line: 1, end_line: 1 }], assumptions: [], limitations: [] };
         else value.candidate_hash = run.reportCandidates.at(-1).hash;
         return complete(response, value);
       }

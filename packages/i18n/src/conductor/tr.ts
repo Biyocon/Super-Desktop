@@ -102,5 +102,12 @@ export const conductorTr = {
   effectProfile: "İzin verilen etki profili",
   approve: "Tam olarak bu temel durumu onayla",
   deny: "Bu temel durumu reddet",
+  entryHint: "The Conductor bu yetkiyi ve materyalini okur ve iş başlamadan önce ilk uzmanı seçer.",
+  entry: "Başlangıç",
+  entryRationale: "The Conductor'ın gerekçesi",
+  deliverable: "Çıktı türü",
+  deliverables: { answer: "Yanıt", recommendations: "Öneriler" },
+  entryChosenBy: { conductor: "Motorun kabul sözleşmesine göre The Conductor tarafından seçildi", fixed: "The Conductor başlangıç seçmeden önce kaydedilmiş sabit başlangıç" },
+  intakeChoice: "The Conductor'ın kabul seçimi (birebir yanıt)",
   none: "Yok",
 } satisfies ConductorCatalog;

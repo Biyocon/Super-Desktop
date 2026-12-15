@@ -38,6 +38,21 @@ Devil’s Advocate、Headsman、Auditor、Integrator 和 The Arbiter 头像，�
 输入资料 Read 权限。已有普通聊天工作或活跃 Conductor 准入会阻止竞争启动。即使 UI
 元数据陈旧，host 仍是准入与生命周期的权威。
 
+## 从 The Conductor 开始
+
+每个运行都从 The Conductor 开始。委托与资料采集完成后、运行创建前，The Conductor
+进行一次不带工具、保持精确上下文的调用。其指令与选择字段来自所锁定引擎的受理约定
+（D8），而非 Desktop 自带副本。它返回目的、起点（Detective、Strategist 或
+Devil's Advocate）、分析交付物、理由、范围来源，以及所有者提供的计划。
+所有者选定的目的即权限：不同的目的会被拒绝（`CONDUCTOR_INTAKE_PURPOSE_MISMATCH`），
+选择也不能增加路径、标准或约束。选择通过引擎共享的运行请求校验后才被受理；被拒绝的
+选择或无效输出不会创建运行（`CONDUCTOR_INTAKE_SELECTION_INVALID`、
+`CONDUCTOR_INTAKE_OUTPUT_INVALID_JSON`）。取消待处理的准入同样会取消这次调用。
+原始响应、模型与用量随运行的受理记录保存，重新打开或恢复时不会重放。
+
+运行视图显示起点、交付物、The Conductor 的理由与原始响应。在此变更之前保存的运行
+保留固定的 Detective 起点，并如实标注。
+
 ## 流程与证据
 
 选定运行显示实际 host 生命周期、引擎状态、当前阶段及关卡、记录格式、源代码基线、

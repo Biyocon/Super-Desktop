@@ -100,6 +100,13 @@ export const conductorEn = {
   effectProfile: "Permitted effect profile",
   approve: "Approve this exact baseline",
   deny: "Deny this baseline",
+  entryHint: "The Conductor reads this mandate and its material and chooses the starting specialist before any work begins.",
+  entry: "Started at",
+  entryRationale: "The Conductor's reason",
+  deliverable: "Deliverable",
+  deliverables: { answer: "Answer", recommendations: "Recommendations" },
+  entryChosenBy: { conductor: "Chosen by The Conductor from the engine's intake contract", fixed: "Fixed entry, recorded before The Conductor chose entries" },
+  intakeChoice: "The Conductor's intake choice (exact response)",
   none: "None",
 } as const;
 export type ConductorCatalog = { [K in keyof typeof conductorEn]: (typeof conductorEn)[K] extends string ? string : { [P in keyof (typeof conductorEn)[K]]: string } };

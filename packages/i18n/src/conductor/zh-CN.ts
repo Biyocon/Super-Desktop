@@ -102,5 +102,12 @@ export const conductorZhCN = {
   effectProfile: "允许的影响配置",
   approve: "批准此确切基线",
   deny: "拒绝此基线",
+  entryHint: "The Conductor 会先阅读此授权及其材料，并在任何工作开始前选择起始专家。",
+  entry: "起始阶段",
+  entryRationale: "The Conductor 的理由",
+  deliverable: "交付物",
+  deliverables: { answer: "回答", recommendations: "建议" },
+  entryChosenBy: { conductor: "由 The Conductor 依据引擎的受理约定选择", fixed: "固定起点，记录于 The Conductor 选择起点之前" },
+  intakeChoice: "The Conductor 的受理选择（原始响应）",
   none: "无",
 } satisfies ConductorCatalog;

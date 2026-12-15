@@ -102,5 +102,12 @@ export const conductorZhTW = {
   effectProfile: "允許的影響設定",
   approve: "核准此確切基準",
   deny: "拒絕此基準",
+  entryHint: "The Conductor 會先閱讀此授權及其資料，並在任何工作開始前選擇起始專家。",
+  entry: "起始階段",
+  entryRationale: "The Conductor 的理由",
+  deliverable: "交付物",
+  deliverables: { answer: "回答", recommendations: "建議" },
+  entryChosenBy: { conductor: "由 The Conductor 依引擎的受理約定選擇", fixed: "固定起點，記錄於 The Conductor 選擇起點之前" },
+  intakeChoice: "The Conductor 的受理選擇（原始回應）",
   none: "無",
 } satisfies ConductorCatalog;

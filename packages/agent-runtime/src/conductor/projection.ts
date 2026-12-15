@@ -1,5 +1,5 @@
 import { gateOfStage, type ConductorStage } from "@pi-desktop/conductor-runtime/engine";
-import type { ConductorProjection, ConductorReportView, ConductorWorker } from "@pi-desktop/shared";
+import type { ConductorEntryView, ConductorProjection, ConductorReportView, ConductorWorker } from "@pi-desktop/shared";
 import type { ConductorHost, LoadedConductorRun } from "./store.js";
 
 type Receipt = { eventId: string; version: number; payloadHash: string; event: Record<string, unknown> };
@@ -41,6 +41,22 @@ export async function readConductorEvents(host: ConductorHost, loaded: LoadedCon
     after = last;
   }
   invalid();
+}
+
+/**
+ * The admitted entry comes from the engine record. A saved intake selection
+ * only attributes it to The Conductor and must agree with that record; runs
+ * created before D8 have no selection and show their fixed entry.
+ */
+export function projectEntry(loaded: LoadedConductorRun): ConductorEntryView {
+  const { admission } = loaded.checkpoint;
+  const base = { stage: admission.entry, ...(admission.deliverable ? { deliverable: admission.deliverable } : {}), rationale: admission.rationale };
+  const intake = loaded.intake && typeof loaded.intake === "object" && !Array.isArray(loaded.intake) ? loaded.intake as Record<string, unknown> : {};
+  if (intake.selection === undefined) return { ...base, chosenBy: "fixed" };
+  const selection = object(intake.selection), response = object(selection.response);
+  if (response.entry !== admission.entry || response.purpose !== admission.purpose || response.rationale !== admission.rationale
+    || (response.deliverable ?? undefined) !== (admission.deliverable ?? undefined)) invalid();
+  return { ...base, chosenBy: "conductor", modelId: text(selection.modelId), response: JSON.stringify(response, null, 2) };
 }
 
 /** Presentation only. Every gate, report and next stage comes from the validated Harness record. */
@@ -90,7 +106,7 @@ export function projectConductor(loaded: LoadedConductorRun, receipts: Receipt[]
   return {
     recordFormat: run.recordFormatVersion, purpose: run.admission.purpose, objective: run.objective,
     motorStatus: run.status, currentStage: run.currentStage, currentGate: gateOfStage(run.currentStage),
-    authorityOwner: run.authority.owner, sourceBaseline: run.sourceBaseline,
+    authorityOwner: run.authority.owner, sourceBaseline: run.sourceBaseline, entry: projectEntry(loaded),
     ...(run.decision ? { arbiterDecision: { purpose: "implementation" as const, outcome: run.decision.decision, basis: [...run.decision.basis], evidenceReviewed: [...run.decision.evidence_reviewed] } }
       : run.reportDecision ? { arbiterDecision: { purpose: "analysis" as const, outcome: run.reportDecision.decision, basis: [...run.reportDecision.basis], evidenceReviewed: [...run.reportDecision.evidence_reviewed] } }
       : noGo ? { arbiterDecision: { purpose: "implementation" as const, outcome: "no-go" as const, basis: [...noGo.basis], evidenceReviewed: [...noGo.evidenceReviewed] } } : {}),

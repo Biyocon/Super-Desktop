@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { admitIntake, captureIntakeMaterial, ConductorRunId, createRun, type ConductorRun } from "@pi-desktop/conductor-runtime/engine";
-import { projectConductor, readConductorEvents } from "./projection.js";
+import { projectConductor, projectEntry, readConductorEvents } from "./projection.js";
 import type { ConductorHost, LoadedConductorRun } from "./store.js";
 const owner = "owned-projection-fixture" as NonNullable<ConductorRun["ownerSessionId"]>;
 function loaded(): LoadedConductorRun {
@@ -91,5 +91,17 @@ describe("observational Harness projection", () => {
     expect(projectConductor(source, []).arbiterDecision).toBeUndefined();
     source.checkpoint.history[0].stateUpdate = "arbiter NO-GO — escalate to owner";
     expect(projectConductor(source, []).arbiterDecision).toEqual({ purpose: "implementation", outcome: "no-go", basis: ["Reviewed risk"], evidenceReviewed: ["verified-artifact"] });
+  });
+  it("attributes the entry to The Conductor only when the saved selection matches the engine admission", () => {
+    const source = loaded();
+    expect(projectEntry(source)).toEqual({ stage: "detective", deliverable: "answer", rationale: "Owned fixture", chosenBy: "fixed" });
+    const response = { purpose: "analysis", entry: "detective", deliverable: "answer", rationale: "Owned fixture" };
+    source.intake = { selection: { modelId: "owned-model", response } };
+    expect(projectEntry(source)).toMatchObject({ stage: "detective", chosenBy: "conductor", modelId: "owned-model", response: JSON.stringify(response, null, 2) });
+    expect(projectConductor(source, []).entry?.chosenBy).toBe("conductor");
+    source.intake = { selection: { modelId: "owned-model", response: { ...response, entry: "strategist" } } };
+    expect(() => projectEntry(source)).toThrow("CONDUCTOR_PROJECTION_INVALID");
+    source.intake = { selection: { response } };
+    expect(() => projectEntry(source)).toThrow("CONDUCTOR_PROJECTION_INVALID");
   });
 });

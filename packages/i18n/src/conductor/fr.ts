@@ -102,5 +102,12 @@ export const conductorFr = {
   effectProfile: "Profil des effets autorisés",
   approve: "Approuver cette référence exacte",
   deny: "Refuser cette référence",
+  entryHint: "The Conductor lit ce mandat et son matériel, puis choisit le spécialiste de départ avant tout travail.",
+  entry: "Démarré par",
+  entryRationale: "Justification de The Conductor",
+  deliverable: "Livrable",
+  deliverables: { answer: "Réponse", recommendations: "Recommandations" },
+  entryChosenBy: { conductor: "Choisi par The Conductor selon le contrat d'admission du moteur", fixed: "Entrée fixe, enregistrée avant que The Conductor ne choisisse les entrées" },
+  intakeChoice: "Choix d'admission de The Conductor (réponse exacte)",
   none: "Aucun",
 } satisfies ConductorCatalog;

@@ -70,6 +70,11 @@ export type ConductorGateView = {
   basis: string[]; evidenceReviewed: string[]; stateUpdate: string;
   nextStage?: ConductorStage; defectClass?: string; executionBaselineHash?: string;
 };
+/** Where the run started and who chose it (D8). Copied from the admitted engine record. */
+export type ConductorEntryView = {
+  stage: ConductorStage; deliverable?: "answer" | "recommendations"; rationale: string;
+  chosenBy: "conductor" | "fixed"; modelId?: string; response?: string;
+};
 export type ConductorReportView = {
   id: string; stage: ConductorStage;
   kind: "specialist" | "analysis" | "candidate" | "challenge" | "decision" | "quality" | "owner";
@@ -79,7 +84,7 @@ export type ConductorReportView = {
 export type ConductorProjection = {
   recordFormat: 5; purpose: ConductorPurpose; objective: string;
   motorStatus: string; currentStage: ConductorStage; currentGate?: ConductorGate;
-  authorityOwner: string; sourceBaseline: string | null;
+  authorityOwner: string; sourceBaseline: string | null; entry?: ConductorEntryView;
   scope: string[]; allowedPaths: string[]; excludedPaths: string[]; acceptanceCriteria: string[]; constraints: string[];
   next: "motor-stage" | "owner" | "validate-resume" | "external-authorization" | "none";
   arbiterDecision?: { purpose: ConductorPurpose; outcome: "go" | "no-go" | "accept" | "revise" | "blocked"; basis: string[]; evidenceReviewed: string[] };

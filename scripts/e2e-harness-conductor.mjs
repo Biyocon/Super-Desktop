@@ -322,6 +322,12 @@ async function runSession(session, purpose, testHash) {
   }
   assert.equal(sha256(await readFile(join(project, "fixture.test.cjs"))), testHash);
   await wait(() => main.evaluate(`document.querySelector('.conductor-run')?.dataset.conductorRun===${j(runId)}&&document.querySelector('.conductor-run').innerText.includes(${j(purpose === "analysis" ? "Reported" : "Awaiting separate external authorization")})`), "completed authoritative UI projection");
+  // D8: The Conductor chose the entry in one intake call before the first specialist.
+  const started = requests.slice(providerStart), intake = started.filter(item => item.mode === "intake");
+  assert.equal(intake.length, 1); assert.equal(started[0].mode, "intake");
+  assert.deepEqual([projection.entry?.stage, projection.entry?.chosenBy], ["detective", "conductor"]);
+  assert.equal(completed.intake.selection.dispatchId, intake[0].dispatchId);
+  await wait(() => main.evaluate(`document.querySelector('.conductor-run').innerText.includes("Chosen by The Conductor")`), "visible Conductor entry choice");
   await inspectRun(completed);
   await screenshot(`${purpose}-completed.png`);
   await writeFile(join(evidence, `${purpose}-history.json`), JSON.stringify(completed, null, 2));

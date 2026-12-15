@@ -102,5 +102,12 @@ export const conductorDe = {
   effectProfile: "Profil zulässiger Auswirkungen",
   approve: "Diese exakte Ausgangsbasis genehmigen",
   deny: "Diese Ausgangsbasis ablehnen",
+  entryHint: "The Conductor liest diesen Auftrag und sein Material und wählt die erste Fachrolle, bevor die Arbeit beginnt.",
+  entry: "Gestartet bei",
+  entryRationale: "Begründung von The Conductor",
+  deliverable: "Ergebnisart",
+  deliverables: { answer: "Antwort", recommendations: "Empfehlungen" },
+  entryChosenBy: { conductor: "Von The Conductor nach dem Intake-Vertrag der Engine gewählt", fixed: "Fester Einstieg, aufgezeichnet bevor The Conductor Einstiege wählte" },
+  intakeChoice: "Intake-Wahl von The Conductor (exakte Antwort)",
   none: "Keine",
 } satisfies ConductorCatalog;
