@@ -4,14 +4,14 @@
   "liveModelAccepted": false,
   "nativeElectronAccepted": true,
   "passed": true,
-  "testedCommit": "da64231b83c1ea5518419612ae8a9b227b8731d1",
-  "testedTree": "23a891e91228c040f99b538ef833102cf21c26c4",
+  "testedCommit": "3d4627450416f4d8a0a9061bbd1d1d9e7c4af3dc",
+  "testedTree": "38fefe0f539c3672a52e2e56eca89e74cea411c4",
   "baseCommit": "13769d36211e86abcd88d5faccb7ee3b68df4d34",
   "baseTree": "2d831ba1227aa0fb1b64b274c3be5ca1beee4d25",
   "uncommittedCandidate": false,
   "concurrentCandidateChange": false,
-  "sourceMapSha256": "fa1b3fcad4ec759fbc3df84bbb715350436b658fcc54132a375718871bac3656",
-  "privateRawReceiptSha256": "f30e56b98d960bd99563378fe7146af23788def225113ef3a83ccf356f9c35a3",
+  "sourceMapSha256": "b3329719f52a8481a3915b3ccfb039a5f7f179d11ef456515e331b221a7e904c",
+  "privateRawReceiptSha256": "c99c6633aa38b48e2315d3514a4f9f7653f7490e737b387200dade494c7b9b44",
   "engine": {
     "revision": "3756a4953d074f2f39ccd02a7884b827128a7a46",
     "version": "0.1.0-rc.7",
@@ -30,8 +30,8 @@
   },
   "ownedRuntimeRemoved": true,
   "runs": [
-    {"purpose": "analysis", "runId": "CON-2026-7496", "externalActionAuthorized": false},
-    {"purpose": "implementation", "runId": "CON-2026-8326", "externalActionAuthorized": false}
+    {"purpose": "analysis", "runId": "CON-2026-6822", "externalActionAuthorized": false},
+    {"purpose": "implementation", "runId": "CON-2026-1629", "externalActionAuthorized": false}
   ],
   "rendererReload": {"historyIdentical": true, "providerReplay": 0, "writeReplay": 0, "dispatchReplay": 0},
   "fullAppRelaunch": {"historyIdentical": true, "providerReplay": 0, "writeReplay": 0, "dispatchReplay": 0},
@@ -45,16 +45,16 @@
     "owned-host-binary": "66b90f8b84c3cb694853f0fe85dbea3723e7b0ed5105b1a4f47aed6a4bbc03a6"
   },
   "screenshotSha256": {
-    "analysis-entry.png": "466f94f069007d2c950f6fe96a3c0b5f9e5baf62ae2f8ba56263abb3eee3f882",
-    "analysis-completed.png": "4b5518b8012b98cbc30ba55de8f4c2864d3dcf49a1da156043394c5f852b8116",
-    "implementation-entry.png": "cc7ff40a58aa582c39b99d163fcff60ed2ee4a11e9b430518bbdd318fde609e9",
-    "implementation-exact-gate-c.png": "27f022d1dfc9d951f7882d5cb1e114a420d74f07aed30767d8f353165f3296fc",
-    "separate-write-permission.png": "9f9fc3419f7290665ce0c2005a61878ac812a97a57dd24e12dd8dd0ae187b81f",
-    "implementation-completed.png": "d99240eab79b43829875075f942b41018009e9f59e16b9e87a6dae9a00ffa37f",
-    "renderer-reload-analysis.png": "b0afe8c330954d03ac59a7f402648c2a4d696cc09b7c68c6aa17d44bda6b9899",
-    "renderer-reload-implementation.png": "930429b4c74dcc61c37812722b0da9f2618e77fc2f51eaa6f96fb2aeade917db",
-    "full-app-relaunch-analysis.png": "b0afe8c330954d03ac59a7f402648c2a4d696cc09b7c68c6aa17d44bda6b9899",
-    "full-app-relaunch-implementation.png": "930429b4c74dcc61c37812722b0da9f2618e77fc2f51eaa6f96fb2aeade917db"
+    "analysis-entry.png": "6f9411632eb2aa04f148549f3390c14487350877a3b99cb6410327dce209efb7",
+    "analysis-completed.png": "ef5f161615824bf19e7313c64cd17cf0623ecb2dc2a0a1f03329bf3315ca9315",
+    "implementation-entry.png": "4fba6b46c7ba31e6b42ab1100076ba3050284b4dee7020fb9d07f9a228cd1b12",
+    "implementation-exact-gate-c.png": "21cc03ad09ff7d11e0f8bd88012878a3373fadde7c653ebc13dd8c37da39f85c",
+    "separate-write-permission.png": "f2baa27358ba2eb365ac6c2b957c31113d833f37073261293cb855086483c771",
+    "implementation-completed.png": "df3fbed46713a44ab72ae1395c47dc5fa1cf2b9dad4c0c73e6debb7c575cdf34",
+    "renderer-reload-analysis.png": "0e73c3b4e5dd6d1ab7b7c47e6d060e085dbd9109666b11afdd8ade5d2d327534",
+    "renderer-reload-implementation.png": "915cea72611d75c206eb05b2203e2f4ed1c45eb9beb05d70951aae3ce274fa16",
+    "full-app-relaunch-analysis.png": "0e73c3b4e5dd6d1ab7b7c47e6d060e085dbd9109666b11afdd8ade5d2d327534",
+    "full-app-relaunch-implementation.png": "915cea72611d75c206eb05b2203e2f4ed1c45eb9beb05d70951aae3ce274fa16"
   },
   "limits": [
     "No live model quality acceptance or OS-firewall claim",
