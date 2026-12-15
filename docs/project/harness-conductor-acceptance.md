@@ -3,14 +3,16 @@
 ## Qualification boundary
 
 This is local-fixture evidence, not live-model acceptance. The unchanged MIT
-Harness engine is revision `e7f3918e214e509a9e8e453e751bd9e085407c2d`, the
-released package `0.1.0-rc.7`, record format 5. Committed candidate
-`43420faa5adcefee11e160765b9d30419e350012` (tree
-`fb18c225df7d789fc08fda502244d4dd9e998ee3`) on main
-`5ab5868a9abb829fe6b05316522fcba73a6bc6e6` (tree
-`4100cc08d6ee004746a0bd6ee209a70d713a2aa3`) passed native acceptance with a clean
-worktree on 13 December 2026. The previous receipt covered engine revision
-`879ab27bdd` on candidate `0aa2c6b766`. The current [redacted receipt](../../evidence/harness-conductor/candidate.json)
+Harness engine is revision `3756a4953d074f2f39ccd02a7884b827128a7a46`, the source
+of the released Conductor plugin 0.1.0-rc.8, whose packages keep version
+`0.1.0-rc.7`; record format 5. Committed candidate
+`b295f70e67d7ad0ee1520358ac618e9461266015` (tree
+`33df54ed7ac967c43b28f49c43daeaeb10974355`) on main
+`4d9fec9b9283afad4c132d27ddc8d2d29dbb9b43` (tree
+`777e674b218483b799723f88943b12f470deadbe`) passed native acceptance with a clean
+worktree on 15 December 2026. Earlier receipts covered the released rc.7 revision
+`e7f3918e21` on candidate `43420faa5a` and revision `879ab27bdd` on candidate
+`0aa2c6b766`. The current [redacted receipt](../../evidence/harness-conductor/candidate.json)
 pins measured hashes and no-replay outcomes. Final PR integration and normal
 fork landing are recorded separately; local acceptance is not remote delivery.
 
