@@ -17,7 +17,7 @@ export function inspectEngine(resolveEngine: () => string = () => import.meta.re
   try {
     const engine = new URL(resolveEngine());
     const provenance = object(JSON.parse(readFileSync(new URL("./provenance.json", engine), "utf8")));
-    if (provenance.revision !== "e7f3918e214e509a9e8e453e751bd9e085407c2d" || provenance.packageVersion !== "0.1.0-rc.7"
+    if (provenance.revision !== "3756a4953d074f2f39ccd02a7884b827128a7a46" || provenance.packageVersion !== "0.1.0-rc.7"
       || provenance.license !== "MIT") throw new Error("CONDUCTOR_ENGINE_INCOMPATIBLE");
     const artifacts = object(provenance.artifacts);
     const observed: Record<string, string> = {};

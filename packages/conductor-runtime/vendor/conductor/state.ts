@@ -27,7 +27,7 @@ import type {
   EvaluatedGateRecord,
 } from './types.ts'
 import { executionBaselineHash, executionEffectProfile } from './quality.ts'
-import { admittedRoute, GATED_STAGES, reportProducer, requireAnalysisCriteria, transitionRoute } from './intake.ts'
+import { admittedRoute, analysisReworkTarget, GATED_STAGES, reportProducer, requireAnalysisCriteria, transitionRoute } from './intake.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { OwnerMandate } from './owner-types.ts'
 
@@ -312,8 +312,7 @@ export function recordGate(run: ConductorRun, verdict: GateVerdict): ConductorRu
       }
       const critical = captured.challenge.findings.some(finding => finding.severity === 'critical')
       const target = captured.challenge.conclusion === 'does_not_hold'
-        ? captured.challenge.defect === 'scope' ? 'detective' : captured.challenge.defect === 'plan' ? 'strategist'
-          : reportProducer(run.admission) : undefined
+        ? analysisReworkTarget(captured.challenge.defect, reportProducer(run.admission), reportProducer(run.admission)) : undefined
       if ((captured.challenge.conclusion === 'holds') !== (verdict.decision === 'pass')
         || captured.challenge.conclusion !== verdict.analysis.conclusion
         || captured.challenge.conclusion === 'does_not_hold' && verdict.decision === 'rework'

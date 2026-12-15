@@ -218,7 +218,7 @@ try {
   load("../../../apps/desktop/electron/preload/index.ts", { electron: { contextBridge: { exposeInMainWorld(name, value) { assert.equal(name, "piDesktop"); bridge = value; } }, ipcRenderer, webUtils: {} }, "@pi-desktop/shared/protocol": protocol });
   const { api } = load("../../../apps/desktop/src/lib/api.ts", { "@pi-desktop/shared": shared }, { window: { piDesktop: bridge } });
   const availability = await api.conductorAvailability(); assert.equal(availability.available, true);
-  assert.equal(availability.provenance.revision, "e7f3918e214e509a9e8e453e751bd9e085407c2d");
+  assert.equal(availability.provenance.revision, "3756a4953d074f2f39ccd02a7884b827128a7a46");
   result.provenance = availability.provenance;
   const { commands } = await api.conductorCatalog();
   assert.equal(commands.length, 1); assert.equal(commands[0].id, "node-tests"); assert.equal(commands[0].image, cachedImage);

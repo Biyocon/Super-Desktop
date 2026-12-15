@@ -5,7 +5,8 @@ Internal integration package. Chat UI, native input and complete product accepta
 ## Authority and provenance
 
 `./engine` is built from unchanged, MIT-licensed Harness Conductor sources at
-`e7f3918e214e509a9e8e453e751bd9e085407c2d`, package `0.1.0-rc.7`, record format 5.
+`3756a4953d074f2f39ccd02a7884b827128a7a46` (Conductor plugin 0.1.0-rc.8; its
+packages keep version `0.1.0-rc.7`), record format 5.
 The engine owns admission, gate decisions, rework and final outcomes. `./adapter`
 imports that same built engine; it does not embed another gate implementation.
 The build verifies the exact source manifest and emits artifact hashes plus the

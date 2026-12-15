@@ -35,7 +35,7 @@ import { driveAnalysis } from './analysis.ts'
 import type { OwnerEscalation } from './owner-types.ts'
 import { effectiveOwnerMandate, ownerCommandAllowed, ownerEscalationForProblem } from './owner-ledger.ts'
 import { gateOfStage, recordGate } from './state.ts'
-import { routeGate } from './routing.ts'
+import { routeGate, stageDefectClass } from './routing.ts'
 import {
   executionBaselineHash,
   executionEffectProfile,
@@ -713,26 +713,7 @@ function defectClassFromEnvelope(envelope: SpecialistEnvelope, stage: ConductorS
       /* v8 ignore stop */
     }
   }
-  switch (stage) {
-    case 'detective':
-      return 'scope'
-    case 'strategist':
-    case 'devils-advocate':
-      return 'plan'
-    case 'headsman':
-    case 'auditor':
-      return 'implementation'
-    case 'integrator':
-    case 'arbiter':
-      return 'delivery'
-    /* v8 ignore start -- drive rejects non-gated stages before deriving a rework class. */
-    case 'intake':
-    case 'ralph':
-    case 'closeout':
-    case 'report-complete':
-      throw new Error(`stage "${stage}" owns no rework defect class`)
-    /* v8 ignore stop */
-  }
+  return stageDefectClass(stage)
 }
 
 /* v8 ignore start -- closed typed switches call this only if their declared unions gain an unhandled member. */
