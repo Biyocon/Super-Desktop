@@ -8,7 +8,7 @@ import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { posixFixtureArgs } from "./helpers/posix-fixture.mjs";
+import { requiresPosix } from "./helpers/posix-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
@@ -139,13 +139,12 @@ async function prepareSandbox(root, { readyVersion = VERSION } = {}) {
       HOME: home,
       PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
       PI_HOST_TEST_TARBALL: tarball,
-      PI_HOST_TEST_BIN: bin,
     },
   };
 }
 
 function runScript(scriptPath, env) {
-  return execFileSync("sh", posixFixtureArgs(scriptPath, env.PI_HOST_TEST_BIN, [], ["curl", "sha256sum"]), {
+  return execFileSync("sh", [scriptPath], {
     encoding: "utf8",
     timeout: 120_000,
     stdio: ["ignore", "pipe", "pipe"],
@@ -193,7 +192,7 @@ test("buildBootstrapScript interpolates every input as a quoted literal", () => 
   assert.deepEqual(interpolations, ["HOME:-"]);
 });
 
-test("the generated script is valid POSIX shell, even with hostile inputs", async () => {
+test("the generated script is valid POSIX shell, even with hostile inputs", requiresPosix, async () => {
   const { dir, cleanup } = await tempDir("pi-host-script-syntax-");
   try {
     const plain = join(dir, "plain.sh");
@@ -220,7 +219,7 @@ test("the generated script is valid POSIX shell, even with hostile inputs", asyn
   }
 });
 
-test("a hostile version stays one literal value when the assignments run", async () => {
+test("a hostile version stays one literal value when the assignments run", requiresPosix, async () => {
   const { dir, cleanup } = await tempDir("pi-host-script-quote-");
   try {
     const hostileVersion = "1.0.0'; touch \"$HOME/pwned\"; echo '";
@@ -242,7 +241,7 @@ test("a hostile version stays one literal value when the assignments run", async
   }
 });
 
-test("the generated script installs, starts, and prints the ready/pairing lines", async () => {
+test("the generated script installs, starts, and prints the ready/pairing lines", requiresPosix, async () => {
   const { dir, cleanup } = await tempDir("pi-host-script-run-");
   try {
     const sandbox = await prepareSandbox(dir);
@@ -269,7 +268,7 @@ test("the generated script installs, starts, and prints the ready/pairing lines"
   }
 });
 
-test("a checksum mismatch fails the script before anything is installed", async () => {
+test("a checksum mismatch fails the script before anything is installed", requiresPosix, async () => {
   const { dir, cleanup } = await tempDir("pi-host-script-digest-");
   try {
     const sandbox = await prepareSandbox(dir);

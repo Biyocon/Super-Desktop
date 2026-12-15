@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import test from "node:test";
+import { requiresPosix } from "./helpers/posix-fixture.mjs";
 
 const packageJson = JSON.parse(
   await readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -270,7 +271,6 @@ test("macOS DMG is a two-icon install; ZIP keeps the unsigned helper", () => {
   ]);
   assert.equal(dmgBackgroundRetina.readUInt32BE(16), 1440);
   assert.equal(dmgBackgroundRetina.readUInt32BE(20), 880);
-  assert.ok(macOpenScriptStat.mode & 0o111, "opening helper must be executable");
   assert.match(
     macOpenFixNote,
     /xattr -r -d com\.apple\.quarantine \/Applications\/PI-Desktop\.app/,
@@ -285,6 +285,10 @@ test("macOS DMG is a two-icon install; ZIP keeps the unsigned helper", () => {
   assert.match(macOpenScript, /\/usr\/bin\/open/);
   assert.doesNotMatch(macOpenScript, /\bsudo\s+\//);
   assert.doesNotMatch(macOpenScript, /xattr -cr/);
+});
+
+test("the macOS ZIP opening helper has executable file mode", requiresPosix, () => {
+  assert.ok(macOpenScriptStat.mode & 0o111, "opening helper must be executable");
 });
 
 test("packaging keeps voice native payloads unpacked and excludes removed PTY payloads", () => {

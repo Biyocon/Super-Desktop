@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { requiresPosix } from "./helpers/posix-fixture.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const watchdogPath = join(repoRoot, "scripts", "macos-signing-watchdog.mjs");
@@ -99,9 +100,13 @@ test("forwards child output with a [sign] prefix and reports a clean exit", asyn
     "--label",
     "clean",
     "--",
-    "bash",
-    "-c",
-    'echo "Walking... /tmp/PI-Desktop.app/Contents"; echo "notice: nothing to see"; echo "Signing... /tmp/PI-Desktop.app/Contents/MacOS/PI-Desktop"',
+    process.execPath,
+    "-e",
+    [
+      'console.log("Walking... /tmp/PI-Desktop.app/Contents");',
+      'console.log("notice: nothing to see");',
+      'console.log("Signing... /tmp/PI-Desktop.app/Contents/MacOS/PI-Desktop");',
+    ].join("\n"),
   ]);
 
   assert.equal(status, 0);
@@ -116,9 +121,9 @@ test("passes a non-zero child exit code through to the caller", async () => {
     "--label",
     "failing",
     "--",
-    "bash",
-    "-c",
-    "exit 7",
+    process.execPath,
+    "-e",
+    "process.exit(7)",
   ]);
 
   assert.equal(status, 7);
@@ -136,9 +141,9 @@ test("a silent signing stage produces a stall dump without failing the run", asy
     "--timeout-seconds",
     "30",
     "--",
-    "bash",
-    "-c",
-    'echo "Signing... /tmp/x/Electron Framework"; sleep 6',
+    process.execPath,
+    "-e",
+    'console.log("Signing... /tmp/x/Electron Framework"); setTimeout(() => {}, 6000);',
   ]);
 
   assert.equal(status, 0, "a stall must not fail the run");
@@ -148,7 +153,7 @@ test("a silent signing stage produces a stall dump without failing the run", asy
   assert.ok(elapsedMs < 20_000, `watchdog took ${elapsedMs}ms`);
 });
 
-test("a hard timeout kills the process group, dumps diagnostics and exits 124", async () => {
+test("a hard timeout kills the process group, dumps diagnostics and exits 124", requiresPosix, async () => {
   const { status, stdout, elapsedMs } = await runWatchdog([
     "--label",
     "timeout",
@@ -183,9 +188,9 @@ test("redacts a short certificate password even below the length guard", async (
       "--label",
       "short-secret",
       "--",
-      "bash",
-      "-c",
-      'echo "set-key-partition-list -s -k $CSC_KEY_PASSWORD /tmp/x.keychain"',
+      process.execPath,
+      "-e",
+      'console.log("set-key-partition-list -s -k", process.env.CSC_KEY_PASSWORD, "/tmp/x.keychain");',
     ],
     { env: { CSC_KEY_PASSWORD: shortPassword } },
   );
@@ -210,9 +215,16 @@ test("redacts secrets printed by the child and by codesign-style arguments", asy
       "--label",
       "redaction",
       "--",
-      "bash",
-      "-c",
-      'echo "CSC_KEY_PASSWORD=$CSC_KEY_PASSWORD"; echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_APP_SPECIFIC_PASSWORD"; echo "CSC_LINK=$CSC_LINK"; echo "APPLE_ID=$APPLE_ID"; echo "codesign --password sentinel-argument-password --keychain-password sentinel-keychain-password /tmp/whatever"; echo "executing file=/usr/bin/security args=set-key-partition-list -S apple-tool:,apple: -s -k sentinel-keychain-flag-password /tmp/x.keychain"; echo "stderr $CSC_KEY_PASSWORD" >&2',
+      process.execPath,
+      "-e",
+      [
+        'for (const key of ["CSC_KEY_PASSWORD", "APPLE_APP_SPECIFIC_PASSWORD", "CSC_LINK", "APPLE_ID"]) {',
+        '  console.log(key + "=" + process.env[key]);',
+        '}',
+        'console.log("codesign --password sentinel-argument-password --keychain-password sentinel-keychain-password /tmp/whatever");',
+        'console.log("executing file=/usr/bin/security args=set-key-partition-list -S apple-tool:,apple: -s -k sentinel-keychain-flag-password /tmp/x.keychain");',
+        'console.error("stderr", process.env.CSC_KEY_PASSWORD);',
+      ].join("\n"),
     ],
     {
       env: {
@@ -348,9 +360,12 @@ test("--no-codesign-shim runs the command untouched and reports zero calls", asy
     "--codesign-log",
     codesignLog,
     "--",
-    "bash",
-    "-c",
-    'echo "PI_CODESIGN_LOG=${PI_CODESIGN_LOG:-unset}"; echo "PI_CODESIGN_REAL=${PI_CODESIGN_REAL:-unset}"',
+    process.execPath,
+    "-e",
+    [
+      'console.log("PI_CODESIGN_LOG=" + (process.env.PI_CODESIGN_LOG || "unset"));',
+      'console.log("PI_CODESIGN_REAL=" + (process.env.PI_CODESIGN_REAL || "unset"));',
+    ].join("\n"),
   ]);
 
   assert.equal(status, 0);
@@ -377,7 +392,7 @@ test("appends a markdown summary to GITHUB_STEP_SUMMARY", async (t) => {
   const stepSummary = join(root, "step-summary.md");
 
   const { status } = await runWatchdog(
-    ["--label", "gh-summary", "--", "bash", "-c", "echo building"],
+    ["--label", "gh-summary", "--", process.execPath, "-e", 'console.log("building")'],
     { env: { GITHUB_STEP_SUMMARY: stepSummary } },
   );
 
