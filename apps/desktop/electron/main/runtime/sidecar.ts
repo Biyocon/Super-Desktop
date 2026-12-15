@@ -21,6 +21,7 @@ import type { ModelsDevCatalog } from "../models-dev-catalog";
 import type { PluginRuntime } from "../plugin-runtime";
 import type { RuntimeState } from "./context";
 import type { FinishTurn } from "./plans";
+import type { SessionCoordination } from "./session-coordination";
 
 export type SidecarRuntimeDependencies = {
   runtimeState: RuntimeState;
@@ -28,6 +29,7 @@ export type SidecarRuntimeDependencies = {
   logger: Logger;
   sendToRenderer: (channel: string, payload: unknown) => void;
   persistAgentEvent: (envelope: AgentEventEnvelope) => UiMessage | undefined;
+  dispatchTranscriptEvent: SessionCoordination["dispatchTranscriptEvent"];
   activeTurns: Map<string, string>;
   approvedExecutionIdsBySession: Map<string, string>;
   claimedExecutionSessions: Map<string, string>;
@@ -55,6 +57,7 @@ export type SidecarRuntimeDependencies = {
   activeUserSkills: (projectPath: string | undefined) => Promise<any[]>;
   pluginActiveInProject: (pluginId: string, projectPath: string | null | undefined) => boolean;
   currentNetworkProxy: () => any;
+  getViewingSessionId: () => string | null;
 };
 
 export function createSidecarRuntime({
@@ -63,6 +66,7 @@ export function createSidecarRuntime({
   logger,
   sendToRenderer,
   persistAgentEvent,
+  dispatchTranscriptEvent,
   activeTurns,
   approvedExecutionIdsBySession,
   claimedExecutionSessions,
@@ -85,6 +89,7 @@ export function createSidecarRuntime({
   activeUserSkills,
   pluginActiveInProject,
   currentNetworkProxy,
+  getViewingSessionId,
 }: SidecarRuntimeDependencies): {
   emitAgentEvent: (envelope: AgentEventEnvelope) => void;
   wireSidecar: (sidecar: AgentSidecar) => void;
@@ -180,62 +185,64 @@ export function createSidecarRuntime({
     }
     if (method === "agent.event") {
       const envelope = params as AgentEventEnvelope;
-      const event = envelope.event;
-      if (event.type === "tool_start") {
-        activeToolCalls.set(toolKey(envelope.sessionId, event.toolCallId), {
-          sessionId: envelope.sessionId,
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-          startedAt: envelope.ts,
-          turnId: envelope.turnId,
-          parentToolCallId: envelope.parentToolCallId,
-          agentName: envelope.agentName,
-        });
-      } else if (event.type === "tool_end") {
-        const key = toolKey(envelope.sessionId, event.toolCallId);
-        const started = activeToolCalls.get(key);
-        activeToolCalls.delete(key);
-        const result = summarizeToolResult(event.result);
-        const resultCode =
-          typeof result.errorCode === "string"
-            ? result.errorCode
-            : typeof result.code === "string"
-              ? result.code
-              : undefined;
-        logger.app(
-          "tool",
-          event.isError ? "error" : "info",
-          event.isError ? "tool execution failed" : "tool execution completed",
-          {
+      dispatchTranscriptEvent(envelope, () => {
+        const event = envelope.event;
+        if (event.type === "tool_start") {
+          activeToolCalls.set(toolKey(envelope.sessionId, event.toolCallId), {
             sessionId: envelope.sessionId,
-            turnId: envelope.turnId ?? started?.turnId,
             toolCallId: event.toolCallId,
-            parentToolCallId: started?.parentToolCallId,
-            agentName: started?.agentName,
-            ...(resultCode ? { code: resultCode } : {}),
-            data: {
-              toolName: started?.toolName ?? "unknown",
-              outcome: event.isError ? "error" : "success",
-              durationMs: started
-                ? Math.max(0, envelope.ts - started.startedAt)
-                : undefined,
-              result,
+            toolName: event.toolName,
+            startedAt: envelope.ts,
+            turnId: envelope.turnId,
+            parentToolCallId: envelope.parentToolCallId,
+            agentName: envelope.agentName,
+          });
+        } else if (event.type === "tool_end") {
+          const key = toolKey(envelope.sessionId, event.toolCallId);
+          const started = activeToolCalls.get(key);
+          activeToolCalls.delete(key);
+          const result = summarizeToolResult(event.result);
+          const resultCode =
+            typeof result.errorCode === "string"
+              ? result.errorCode
+              : typeof result.code === "string"
+                ? result.code
+                : undefined;
+          logger.app(
+            "tool",
+            event.isError ? "error" : "info",
+            event.isError ? "tool execution failed" : "tool execution completed",
+            {
+              sessionId: envelope.sessionId,
+              turnId: envelope.turnId ?? started?.turnId,
+              toolCallId: event.toolCallId,
+              parentToolCallId: started?.parentToolCallId,
+              agentName: started?.agentName,
+              ...(resultCode ? { code: resultCode } : {}),
+              data: {
+                toolName: started?.toolName ?? "unknown",
+                outcome: event.isError ? "error" : "success",
+                durationMs: started
+                  ? Math.max(0, envelope.ts - started.startedAt)
+                  : undefined,
+                result,
+              },
             },
-          },
-        );
-      }
-      emitAgentEvent(envelope);
-      const persistedMessage = persistAgentEvent(envelope);
-      if (persistedMessage) {
-        // The renderer may have reloaded while a long-running tool was open.
-        // Replay the completed row through the existing message_end contract so
-        // it can append the row when the original tool_start is no longer in
-        // the in-memory transcript.
-        emitAgentEvent({
-          ...envelope,
-          event: { type: "message_end", message: persistedMessage },
-        } satisfies AgentEventEnvelope);
-      }
+          );
+        }
+        emitAgentEvent(envelope);
+        const persistedMessage = persistAgentEvent(envelope);
+        if (persistedMessage) {
+          // The renderer may have reloaded while a long-running tool was open.
+          // Replay the completed row through the existing message_end contract so
+          // it can append the row when the original tool_start is no longer in
+          // the in-memory transcript.
+          emitAgentEvent({
+            ...envelope,
+            event: { type: "message_end", message: persistedMessage },
+          } satisfies AgentEventEnvelope);
+        }
+      });
     }
     // permissions.request reaches the renderer once, via wireHost; the
     // sidecar no longer relays it (agent-sidecar.setHost filters it out).
@@ -611,6 +618,7 @@ export function createSidecarRuntime({
     hostBinary: runtimeState.host?.binaryPath,
     dataDir,
     networkProxy: currentNetworkProxy(),
+    foregroundSessionId: getViewingSessionId(),
   });
   logger.app("runtime", "info", "agent sidecar configured");
   };

@@ -12,6 +12,10 @@ use std::sync::{Mutex, OnceLock};
 use crate::transcripts::{self, CompactionRecord, MessageRecord, RevisionRecord};
 
 mod fork_files;
+mod history_mutations;
+pub use history_mutations::{
+    activate_message_revision_canonical, delete_message, retract_pending_prompt,
+};
 mod task_settlement;
 
 pub const MODES: [&str; 3] = ["plan", "goal", "agent"];
@@ -1368,12 +1372,24 @@ pub(crate) fn session_layout(
     db: &Database,
     session_id: &str,
 ) -> Result<transcripts::TranscriptLayout> {
+    load_session_layout(db, session_id, false)
+}
+
+fn load_session_layout(
+    db: &Database,
+    session_id: &str,
+    history: bool,
+) -> Result<transcripts::TranscriptLayout> {
     let cached = layout_cache()
         .lock()
         .ok()
         .and_then(|guard| guard.get(session_id).cloned())
         .unwrap_or_default();
-    let layout = transcripts::refresh_layout(db.data_dir(), session_id, cached)?;
+    let layout = if history {
+        transcripts::refresh_history_layout(db.data_dir(), session_id, cached)?
+    } else {
+        transcripts::refresh_layout(db.data_dir(), session_id, cached)?
+    };
     if let Ok(mut guard) = layout_cache().lock() {
         guard.insert(session_id.to_string(), layout.clone());
     }
@@ -1392,22 +1408,74 @@ pub fn get_session(db: &Database, id: &str) -> Result<Option<SessionDetail>> {
     get_session_with_options(db, id, SessionReadOptions::default())
 }
 
+/// Read session metadata without opening the transcript.
+pub(crate) fn session_summary(db: &Database, id: &str) -> Result<Option<SessionSummary>> {
+    let sql = format!("{SUMMARY_SELECT} AND s.id = ?1");
+    Ok(db
+        .conn()
+        .prepare_cached(&sql)?
+        .query_row(params![id], summary_from_row)
+        .optional()?)
+}
+
+/// Read only the full message bodies belonging to the requested history page.
+pub(crate) fn history_page(
+    db: &Database,
+    id: &str,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<UiMessage>, bool)> {
+    if session_summary(db, id)?.is_none() {
+        return Ok((Vec::new(), false));
+    }
+    let layout = load_session_layout(db, id, true)?;
+    let (records, has_more) =
+        transcripts::read_history_page(db.data_dir(), id, &layout, before, limit)?;
+    Ok((records.into_iter().map(record_to_ui).collect(), has_more))
+}
+
+/// Match delegation rows against the current session transcript.
+pub(crate) fn confirm_delegation_rows(
+    db: &Database,
+    id: &str,
+    rows: Vec<transcripts::DelegationRowReference>,
+) -> Result<Vec<String>> {
+    let layout = load_session_layout(db, id, true)?;
+    Ok(transcripts::confirmed_delegation_ids(&layout, rows))
+}
+
+/// Project the fields needed to identify an archived Task chain.
+pub(crate) fn archived_task_index(record: MessageRecord) -> UiMessage {
+    let mut message = record_to_ui(record);
+    message.content.clear();
+    message.tool_result = message
+        .tool_result
+        .and_then(|value| value.get("details").cloned())
+        .map(|details| json!({ "details": details }));
+    message
+}
+
+/// Read model context in transcript order, with a checkpoint on the first page.
+pub(crate) fn restore_context(
+    db: &Database,
+    id: &str,
+    cursor: Option<&transcripts::RestoreCursor>,
+    scope: &transcripts::RestoreScope,
+) -> Result<Option<transcripts::RestorePage>> {
+    let layout = load_session_layout(db, id, true)?;
+    transcripts::read_restore_page(db.data_dir(), id, &layout, cursor, scope)
+}
+
 /// Load a session detail with an optional renderer-facing message window.
-/// The uncapped default is intentionally retained for the sidecar and for
-/// mutation paths that need the canonical transcript. Renderer callers should
+/// The uncapped default is retained for mutation paths that need the canonical
+/// transcript. Renderer callers should
 /// request a bounded tail and a display content limit.
 pub fn get_session_with_options(
     db: &Database,
     id: &str,
     options: SessionReadOptions,
 ) -> Result<Option<SessionDetail>> {
-    let sql = format!("{SUMMARY_SELECT} AND s.id = ?1");
-    let summary = db
-        .conn()
-        .prepare_cached(&sql)?
-        .query_row(params![id], summary_from_row)
-        .optional()?;
-    let Some(summary) = summary else {
+    let Some(summary) = session_summary(db, id)? else {
         return Ok(None);
     };
 
@@ -3103,6 +3171,22 @@ pub fn activate_message_revision(
     revision_index: i64,
     prefix: &[UiMessage],
 ) -> Result<Vec<UiMessage>> {
+    activate_message_revision_with_prefix(
+        db,
+        session_id,
+        root_user_id,
+        revision_index,
+        Some(prefix),
+    )
+}
+
+fn activate_message_revision_with_prefix(
+    db: &Database,
+    session_id: &str,
+    root_user_id: &str,
+    revision_index: i64,
+    prefix: Option<&[UiMessage]>,
+) -> Result<Vec<UiMessage>> {
     let session_created = session_created_at(db, session_id)?;
     {
         let conn = db.conn();
@@ -3125,7 +3209,8 @@ pub fn activate_message_revision(
     let live_start = archive_live_branch(db, session_id, root_user_id, &live)?;
     let prefix: &[UiMessage] = match live_start {
         Some(start) => &live[..start],
-        None => prefix,
+        None => prefix
+            .ok_or_else(|| anyhow!("NOT_FOUND: revision family is not in the live transcript"))?,
     };
 
     let payload =
@@ -4707,6 +4792,63 @@ mod tests {
         assert_eq!(blocks[1]["type"], "attachment");
         assert_eq!(blocks[1]["ref"], "attachments/abc123");
         assert!(blocks[1].get("data").is_none());
+    }
+
+    #[test]
+    fn history_page_reindexes_a_rewrite_with_the_same_byte_length() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let first = user_msg("m1", "one", "2025-05-01T00:00:00Z");
+        let second = user_msg("m2", "two", "2025-05-01T00:00:00Z");
+        replace_messages(&db, &session.id, &[first.clone(), second.clone()]).unwrap();
+        let path = transcripts::transcript_path(db.data_dir(), &session.id).unwrap();
+        let old_len = std::fs::metadata(&path).unwrap().len();
+        let (tail, more) = history_page(&db, &session.id, None, 1).unwrap();
+        assert!(more);
+        assert_eq!(tail[0].id, "m2");
+
+        replace_messages(&db, &session.id, &[second, first]).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), old_len);
+        let (tail, more) = history_page(&db, &session.id, None, 1).unwrap();
+        assert!(more);
+        assert_eq!(tail[0].id, "m1");
+        let (earlier, more) = history_page(&db, &session.id, Some("m1"), 1).unwrap();
+        assert!(!more);
+        assert_eq!(earlier[0].id, "m2");
+    }
+
+    #[test]
+    fn restore_cursor_rejects_a_rewrite_with_the_same_byte_length() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let path = transcripts::transcript_path(db.data_dir(), &session.id).unwrap();
+        let forward: Vec<_> = (0..33)
+            .map(|index| {
+                user_msg(
+                    &format!("forward-{index:02}"),
+                    "same",
+                    "2025-05-01T00:00:00Z",
+                )
+            })
+            .collect();
+        replace_messages(&db, &session.id, &forward).unwrap();
+        let forward_len = std::fs::metadata(&path).unwrap().len();
+        let page = restore_context(&db, &session.id, None, &transcripts::RestoreScope::Full)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.messages[0].id, "forward-00");
+        let cursor = page.next_cursor.unwrap();
+        let reversed: Vec<_> = forward.into_iter().rev().collect();
+        replace_messages(&db, &session.id, &reversed).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), forward_len);
+        assert!(restore_context(
+            &db,
+            &session.id,
+            Some(&cursor),
+            &transcripts::RestoreScope::Full
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]

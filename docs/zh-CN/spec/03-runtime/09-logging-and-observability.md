@@ -125,7 +125,8 @@ type LogRecord = {
 ## 6. 脱敏规则
 
 1. 与 token、secret、password、API key、authorization、cookie、credential、
-   private key 或 client secret 匹配的键名做脱敏处理。
+   private key 或 client secret 匹配的键名在写入审计记录前脱敏，包括嵌套字段以及
+   `privateKey`、`private_key` 和 `private-key` 写法。
 2. 字符串中的 Bearer/Basic 凭据、URL 用户信息和常见 provider token 格式也做
    脱敏处理。
 3. home、应用数据和日志目录前缀替换为占位符；诊断记录不保留原始本机路径。

@@ -99,6 +99,19 @@ describe("check", () => {
     expect(result.errors.map((e) => e.code)).toContain("manifest.invalid-id");
   });
 
+  it("reports a reserved Windows device id with the installer's reason", async () => {
+    const dir = join(await tempDir(), "deviceid");
+    await scaffold({ dir, template: "panel-basic" });
+    await editManifest(dir, (m) => {
+      m.id = "nul.plugin";
+    });
+    const result = await check(dir);
+    expect(result.ok).toBe(false);
+    expect(result.errors).toEqual([
+      { code: "manifest.invalid-id", message: "manifest.id must not start with a Windows device name" },
+    ]);
+  });
+
   it("treats background audio and websocket access as high risk", () => {
     for (const permission of [
       "net.fetch",

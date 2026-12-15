@@ -60,6 +60,29 @@ describe("pluginLlmContextFromTranscript", () => {
     expect(messages.map((row) => row.content).join("\n")).not.toContain("ancient");
   });
 
+  it("uses the available history when the latest checkpoint anchor is missing", () => {
+    const { messages, truncated } = pluginLlmContextFromTranscript(
+      [
+        msg({ id: "before", role: "user", content: "Current project" }),
+        msg({ id: "after", role: "assistant", content: "Current result", status: "complete" }),
+      ],
+      {
+        compaction: {
+          id: "c2",
+          summary: "Old branch content",
+          throughMessageId: "removed",
+          tokensBefore: 1200,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    );
+    expect(truncated).toBe(false);
+    expect(messages).toEqual([
+      { role: "user", content: "Current project" },
+      { role: "assistant", content: "Current result" },
+    ]);
+  });
+
   it("strips an in-flight plugin tool row from the tail", () => {
     const { messages } = pluginLlmContextFromTranscript(
       [

@@ -1139,6 +1139,9 @@ pub fn delete(db: &Database, plugin_id: &str, params_value: &Value) -> Result<Va
     if !owns_session(db, plugin_id, &session_id)? {
         return Err(not_found("session not found"));
     }
+    if sessions::session_has_running_turn(db, &session_id)? {
+        return Err(code_error("CONFLICT", "session has a running turn"));
+    }
     if mode == "purge" {
         let changed = db.conn().execute(
             "DELETE FROM sessions WHERE id = ?1 AND EXISTS (

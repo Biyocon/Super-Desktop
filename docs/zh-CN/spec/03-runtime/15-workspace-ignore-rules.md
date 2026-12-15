@@ -34,7 +34,7 @@ Goal/scanning/reading/writing/MVP/`.pi-desktopignore`/`~/.pi-desktop/ignore` 路
 - 私钥模式：`*.pem`、`*.key`、`id_rsa`、`id_ed25519`
 - `.env`、`.env.*` —— 但文档变体 `.env.example`、`.env.sample` 和
   `.env.template` 除外，它们不含密钥，而且通常正是编码任务需要的
-- 凭证文件：`*.p12`、`*.pfx`、`credentials.json` (Google)、带有令牌的 `.npmrc`（尽力而为）
+- 凭证文件：`*.p12`、`*.pfx`、`credentials.json` (Google)，以及任何内容的 `.npmrc`
 
 文件名匹配不区分大小写。`Glob` 和 `Grep` 会静默地把命中的文件从结果中丢掉；
 显式的 `Read`、`Write` 或 `Edit`（包括 `Edit` 的移动目标）以

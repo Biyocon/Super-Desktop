@@ -23,22 +23,31 @@
 //! Unlike scratch dirs these files are user data: they are removed only with
 //! their session, never by an age or orphan sweep.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 
+mod binary_integrity;
+mod binary_migration;
+mod binary_storage;
+#[cfg(test)]
+mod binary_storage_tests;
+
 /// Bumped when the line format changes shape incompatibly.
-pub const TRANSCRIPT_SCHEMA: i64 = 1;
+pub const TRANSCRIPT_SCHEMA: i64 = 2;
+const STORAGE_HEADER: &str = r#"{"type":"storage","schema":2}"#;
 
 /// One persisted message: the canonical block array plus promoted fields,
 /// not the flat UiMessage projection (spec 04 §1 "lossless transcripts").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MessageRecord {
+pub struct MessageRecord<Payload = Value, Metadata = Payload> {
     pub id: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,10 +55,10 @@ pub struct MessageRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
     /// Canonical block array (text / thinking / tool_call / attachment, open set).
-    pub blocks: Value,
+    pub blocks: Payload,
     /// usage / modelId / providerId / status / error / revision metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<Value>,
+    pub meta: Option<Metadata>,
     /// RFC3339; storage keeps the wire spelling so files stay human-readable.
     pub created_at: String,
 }
@@ -187,6 +196,78 @@ pub struct TranscriptLayout {
     pub compaction_offsets: Vec<u64>,
     /// Byte length of the file prefix this layout describes.
     pub file_len: u64,
+    history: Option<Arc<HistoryIndex>>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedMessage {
+    offset: u64,
+    parent_tool_call_id: Option<String>,
+    agent_name: Option<String>,
+    resets_tool_carrier: bool,
+    is_task: bool,
+}
+
+impl IndexedMessage {
+    fn from_record<Metadata>(
+        record: &MessageRecord<IgnoredAny, Metadata>,
+        offset: u64,
+        meta: Option<&IndexedMetadata>,
+    ) -> Self {
+        let parent_tool_call_id = meta
+            .and_then(|meta| meta.parent_tool_call_id.as_ref())
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let agent_name = parent_tool_call_id
+            .as_ref()
+            .and_then(|_| meta?.agent_name.as_ref())
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Self {
+            offset,
+            parent_tool_call_id,
+            agent_name,
+            resets_tool_carrier: matches!(record.role.as_str(), "user" | "assistant"),
+            is_task: record.role == "tool" && record.tool_name.as_deref() == Some("Task"),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexedMetadata {
+    parent_tool_call_id: Option<Value>,
+    agent_name: Option<Value>,
+}
+
+/// Message IDs keep their first position but read the latest complete record.
+#[derive(Debug, Clone)]
+struct HistoryIndex {
+    generation: uuid::Uuid,
+    positions: HashMap<String, usize>,
+    messages: Vec<IndexedMessage>,
+}
+
+impl Default for HistoryIndex {
+    fn default() -> Self {
+        Self {
+            generation: uuid::Uuid::new_v4(),
+            positions: HashMap::new(),
+            messages: Vec::new(),
+        }
+    }
+}
+
+impl HistoryIndex {
+    fn record(&mut self, id: String, message: IndexedMessage) {
+        let position = self.positions.entry(id).or_insert(self.messages.len());
+        if *position == self.messages.len() {
+            self.messages.push(message);
+        } else {
+            self.messages[*position] = message;
+        }
+    }
 }
 
 impl TranscriptLayout {
@@ -253,7 +334,7 @@ pub fn read_tool_call(
                     .iter()
                     .any(|block| block.call_id.as_deref() == Some(call_id))
         }) {
-            return Ok(Some(serde_json::from_str(&line)?));
+            return Ok(Some(binary_storage::read(&line)?));
         }
     }
     Ok(None)
@@ -313,6 +394,7 @@ fn sniff_line_kind(line: &str) -> Option<&'static str> {
                     b"message" => Some("message"),
                     b"compaction" => Some("compaction"),
                     b"session" => Some("session"),
+                    b"storage" => Some("storage"),
                     b"revision" => Some("revision"),
                     b"revision_live" => Some("revision_live"),
                     _ => None,
@@ -363,6 +445,24 @@ pub fn refresh_layout(
     session_id: &str,
     base: TranscriptLayout,
 ) -> Result<TranscriptLayout> {
+    refresh_layout_inner(data_dir, session_id, base, false)
+}
+
+/// Build the logical message index on the first history page, then reuse it.
+pub(crate) fn refresh_history_layout(
+    data_dir: &Path,
+    session_id: &str,
+    base: TranscriptLayout,
+) -> Result<TranscriptLayout> {
+    refresh_layout_inner(data_dir, session_id, base, true)
+}
+
+fn refresh_layout_inner(
+    data_dir: &Path,
+    session_id: &str,
+    base: TranscriptLayout,
+    need_history: bool,
+) -> Result<TranscriptLayout> {
     let path = transcript_path(data_dir, session_id)?;
     let len = match fs::metadata(&path) {
         Ok(meta) => meta.len(),
@@ -371,11 +471,19 @@ pub fn refresh_layout(
         }
         Err(e) => return Err(e).with_context(|| format!("stat {}", path.display())),
     };
-    if len == base.file_len {
+    let needs_index = need_history && base.history.is_none();
+    if len == base.file_len && !needs_index {
         return Ok(base);
     }
-    if len < base.file_len {
-        return scan_layout(&path, TranscriptLayout::default());
+    if len < base.file_len || needs_index {
+        return scan_layout(
+            &path,
+            TranscriptLayout {
+                history: (need_history || base.history.is_some())
+                    .then(|| Arc::new(HistoryIndex::default())),
+                ..TranscriptLayout::default()
+            },
+        );
     }
     scan_layout(&path, base)
 }
@@ -395,21 +503,50 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
             .with_context(|| format!("seek {}", path.display()))?;
     }
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 {
             break;
         }
         // A torn trailing line (crash mid-append) has no newline yet. Keeping it
         // out of both the offsets and `file_len` lets a later refresh pick it up
         // once the writer completes it.
-        if !line.ends_with('\n') {
+        if !line.ends_with(b"\n") {
             break;
         }
-        match sniff_line_kind(line.trim_end()) {
-            Some("message") => layout.message_offsets.push(offset),
+        if offset == 0 {
+            binary_migration::check_header(&line)?;
+        }
+        let text = transcript_line(&line, path);
+        match text.and_then(sniff_line_kind) {
+            Some("message") => {
+                layout.message_offsets.push(offset);
+                if let Some(history) = layout.history.as_mut() {
+                    let indexed = serde_json::from_slice::<
+                        MessageRecord<IgnoredAny, IndexedMetadata>,
+                    >(&line)
+                    .map(|record| {
+                        let row =
+                            IndexedMessage::from_record(&record, offset, record.meta.as_ref());
+                        (record.id, row)
+                    })
+                    .or_else(|_| {
+                        // Older records can contain non-object metadata.
+                        serde_json::from_slice::<MessageRecord<IgnoredAny>>(&line).map(|record| {
+                            let row = IndexedMessage::from_record(&record, offset, None);
+                            (record.id, row)
+                        })
+                    });
+                    if let Ok((id, row)) = indexed {
+                        Arc::make_mut(history).record(id, row);
+                    } else if let Some(text) = text {
+                        binary_storage::check_line(text)
+                            .with_context(|| format!("read {}", path.display()))?;
+                    }
+                }
+            }
             Some("compaction") => layout.compaction_offsets.push(offset),
             _ => {}
         }
@@ -417,11 +554,251 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
         // A skipped multi-megabyte line must not leave its capacity attached to
         // every following read.
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     layout.file_len = offset;
     Ok(layout)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DelegationRowReference {
+    id: String,
+    parent_tool_call_id: String,
+    agent_name: String,
+}
+
+/// Confirm rows in the canonical transcript without decoding their bodies.
+pub(crate) fn confirmed_delegation_ids(
+    layout: &TranscriptLayout,
+    rows: Vec<DelegationRowReference>,
+) -> Vec<String> {
+    let Some(history) = &layout.history else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            let position = history.positions.get(&row.id)?;
+            let indexed = &history.messages[*position];
+            (indexed.parent_tool_call_id.as_deref() == Some(row.parent_tool_call_id.as_str())
+                && indexed.agent_name.as_deref() == Some(row.agent_name.as_str()))
+            .then_some(row.id)
+        })
+        .collect()
+}
+
+/// Read a page of distinct messages before a stable message ID.
+pub(crate) fn read_history_page(
+    data_dir: &Path,
+    session_id: &str,
+    layout: &TranscriptLayout,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<MessageRecord>, bool)> {
+    let Some(history) = &layout.history else {
+        return Ok((Vec::new(), false));
+    };
+    let end = before
+        .and_then(|id| history.positions.get(id).copied())
+        .unwrap_or(history.messages.len());
+    let start = end.saturating_sub(limit);
+    if start == end {
+        return Ok((Vec::new(), start > 0));
+    }
+    let path = transcript_path(data_dir, session_id)?;
+    let mut reader = BufReader::new(File::open(&path)?);
+    let mut line = Vec::new();
+    let mut messages = Vec::with_capacity(end - start);
+    for message in &history.messages[start..end] {
+        reader.seek(SeekFrom::Start(message.offset))?;
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        let text = std::str::from_utf8(&line).context("read indexed history message")?;
+        messages.push(binary_storage::read(text).context("decode indexed history message")?);
+    }
+    Ok((messages, start > 0))
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum RestoreScope {
+    #[default]
+    Full,
+    Parent,
+    Model,
+    Delegation {
+        #[serde(rename = "parentToolCallIds")]
+        parent_tool_call_ids: BTreeSet<String>,
+    },
+}
+
+impl RestoreScope {
+    fn includes(&self, message: &IndexedMessage) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Parent | Self::Model => message.parent_tool_call_id.is_none(),
+            Self::Delegation {
+                parent_tool_call_ids,
+            } => message
+                .parent_tool_call_id
+                .as_ref()
+                .is_some_and(|id| parent_tool_call_ids.contains(id)),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreCursor {
+    position: usize,
+    generation: String,
+    #[serde(default)]
+    scope: RestoreScope,
+    #[serde(default)]
+    model_start: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct RestorePage {
+    pub messages: Vec<MessageRecord>,
+    pub archived_tasks: Vec<MessageRecord>,
+    pub omitted_prefix: bool,
+    pub compaction: Option<CompactionRecord>,
+    pub next_cursor: Option<RestoreCursor>,
+}
+
+/// Read the next page of model history. A cursor is valid only for the
+/// transcript version that issued it. The byte target leaves records intact.
+pub(crate) fn read_restore_page(
+    data_dir: &Path,
+    session_id: &str,
+    layout: &TranscriptLayout,
+    cursor: Option<&RestoreCursor>,
+    scope: &RestoreScope,
+) -> Result<Option<RestorePage>> {
+    const MESSAGE_LIMIT: usize = 32;
+    const TARGET_BYTES: usize = 8 * 1024 * 1024;
+    let Some(history) = &layout.history else {
+        return Ok(cursor.is_none().then(RestorePage::default));
+    };
+    let generation = format!("{}:{}", history.generation, layout.file_len);
+    let start = match cursor {
+        Some(cursor)
+            if cursor.generation == generation
+                && &cursor.scope == scope
+                && cursor.position > 0
+                && cursor.position < history.messages.len()
+                && cursor.model_start < history.messages.len()
+                && (cursor.model_start == 0 || matches!(scope, RestoreScope::Model)) =>
+        {
+            cursor.position
+        }
+        Some(_) => return Ok(None),
+        None => 0,
+    };
+    let path = transcript_path(data_dir, session_id)?;
+    let mut reader = BufReader::new(File::open(&path)?);
+    let mut line = Vec::new();
+    let mut page = RestorePage::default();
+    let mut bytes = 0;
+    if start == 0 && !matches!(scope, RestoreScope::Delegation { .. }) {
+        for &offset in layout.compaction_offsets.iter().rev() {
+            reader.seek(SeekFrom::Start(offset))?;
+            line.clear();
+            reader.read_until(b'\n', &mut line)?;
+            let Some(text) = transcript_line(&line, &path) else {
+                continue;
+            };
+            match binary_storage::read_sized::<CompactionRecord>(text) {
+                Ok((checkpoint, size)) => {
+                    bytes = size.max(line.len());
+                    page.compaction = Some(checkpoint);
+                    break;
+                }
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
+                Err(_) => continue,
+            }
+        }
+    }
+    let mut model_start = cursor.map_or(0, |cursor| cursor.model_start);
+    if start == 0 && matches!(scope, RestoreScope::Model) {
+        if let Some(checkpoint) = &page.compaction {
+            let boundary = history
+                .positions
+                .get(&checkpoint.through_message_id)
+                .copied();
+            if let Some(boundary) =
+                boundary.filter(|&index| history.messages[index].parent_tool_call_id.is_none())
+            {
+                // Starting at the last carrier reset preserves the association
+                // between assistant tool calls and results around the checkpoint.
+                model_start = history.messages[..=boundary]
+                    .iter()
+                    .rposition(|message| {
+                        message.parent_tool_call_id.is_none() && message.resets_tool_carrier
+                    })
+                    .unwrap_or(0);
+                page.omitted_prefix = model_start > 0;
+            } else {
+                // A missing anchor invalidates the latest checkpoint. Earlier
+                // checkpoints cannot be substituted for it.
+                page.compaction = None;
+            }
+        }
+    }
+
+    let mut next = None;
+    let mut count = 0;
+    for (index, message) in history.messages.iter().enumerate().skip(start) {
+        let archived_task = index < model_start;
+        if !scope.includes(message) || (archived_task && !message.is_task) {
+            continue;
+        }
+        if count == MESSAGE_LIMIT || (bytes >= TARGET_BYTES && count > 0) {
+            next = Some(index);
+            break;
+        }
+        reader.seek(SeekFrom::Start(message.offset))?;
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        let text = std::str::from_utf8(&line).context("read indexed history message")?;
+        if count > 0 && bytes.saturating_add(line.len()) > TARGET_BYTES {
+            next = Some(index);
+            break;
+        }
+        let (record, size) =
+            binary_storage::read_sized(text).context("decode indexed history message")?;
+        if count > 0 && bytes.saturating_add(size) > TARGET_BYTES {
+            next = Some(index);
+            break;
+        }
+        if archived_task {
+            page.archived_tasks.push(record);
+        } else {
+            page.messages.push(record);
+        }
+        count += 1;
+        bytes = bytes.saturating_add(size.max(line.len()));
+    }
+    page.next_cursor = next.map(|position| RestoreCursor {
+        position,
+        generation,
+        scope: scope.clone(),
+        model_start,
+    });
+    Ok(Some(page))
+}
+
+/// Decode one record without letting invalid UTF-8 hide subsequent records.
+fn transcript_line<'a>(bytes: &'a [u8], path: &Path) -> Option<&'a str> {
+    match std::str::from_utf8(bytes) {
+        Ok(line) => Some(line.trim()),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "skipping invalid UTF-8 transcript line");
+            None
+        }
+    }
 }
 
 /// Serialize one JSONL line with its `type` discriminator first.
@@ -431,16 +808,19 @@ fn scan_layout(path: &Path, mut layout: TranscriptLayout) -> Result<TranscriptLa
 /// multi-megabyte tool result before it can tell what the line is. Writing it
 /// first makes classification a fixed-cost prefix check.
 fn tagged(tag: &str, body: &impl Serialize) -> Result<String> {
-    let value = serde_json::to_value(body)?;
+    let value = binary_storage::encode(serde_json::to_value(body)?)?;
+    tagged_value(tag, value)
+}
+
+fn tagged_value(tag: &str, value: Value) -> Result<String> {
     let object = value
         .as_object()
         .ok_or_else(|| anyhow!("line body must be an object"))?;
-    let body = Value::Object(object.clone()).to_string();
     let head = format!("{{\"type\":{}", Value::String(tag.into()));
-    // `{}` has no fields to append after the discriminator.
     if object.is_empty() {
         return Ok(format!("{head}}}"));
     }
+    let body = serde_json::to_string(object)?;
     Ok(format!("{head},{}", &body[1..]))
 }
 
@@ -506,7 +886,8 @@ pub fn write_inflight(data_dir: &Path, session_id: &str, record: &InflightRecord
     let tmp = path.with_extension("json.tmp");
     {
         let mut file = File::create(&tmp)?;
-        file.write_all(serde_json::to_string(record)?.as_bytes())?;
+        let value = binary_storage::encode(serde_json::to_value(record)?)?;
+        serde_json::to_writer(&mut file, &value)?;
         file.write_all(b"\n")?;
         file.flush()?;
         file.sync_data()?;
@@ -523,9 +904,10 @@ pub fn read_inflight(data_dir: &Path, session_id: &str) -> Result<Option<Infligh
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    match serde_json::from_str::<InflightRecord>(raw.trim()) {
+    match binary_storage::read::<InflightRecord>(raw.trim()) {
         Ok(record) if record.schema == INFLIGHT_SCHEMA => Ok(Some(record)),
         Ok(_) => Ok(None),
+        Err(error) if binary_storage::is_corruption(&error) => Err(error),
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "skipping invalid inflight checkpoint");
             Ok(None)
@@ -592,32 +974,50 @@ pub fn list_transcript_sessions(data_dir: &Path) -> Result<Vec<String>> {
 }
 
 /// Durable single-line append shared by transcript and revision writers.
-/// `header` is written first when the file does not exist yet.
-fn append_line(path: &Path, header: Option<String>, line: String) -> Result<()> {
+/// A session header carries the metadata needed to rebuild its index.
+fn append_line(path: &Path, session: Option<(&str, String)>, line: String) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let fresh = !path.exists();
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    let mut buf = String::new();
-    if fresh {
-        if let Some(header) = header {
-            buf.push_str(&header);
-            buf.push('\n');
+    let header = session
+        .as_ref()
+        .map(|(_, header)| header.as_str())
+        .unwrap_or(STORAGE_HEADER);
+    if binary_migration::prepare(path, Some(header))? {
+        if let Some((id, _)) = session.as_ref() {
+            crate::sessions::invalidate_transcript_layout(id);
         }
-    } else if !ends_with_newline(path)? {
-        // A crash mid-append left a torn tail. `scan_layout` tolerates it on
-        // read, but appending straight after it would fuse the torn bytes and
-        // this record into one invalid line and lose both. Terminate the torn
-        // line first so this record starts on its own line.
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    let verified = metadata
+        .is_file()
+        .then(|| binary_integrity::verify(path, &mut BufReader::new(file.try_clone()?)))
+        .transpose()?;
+    let previous_length = verified
+        .as_ref()
+        .map_or(metadata.len(), |proof| proof.length);
+    let mut buf = String::new();
+    if metadata.is_file() && previous_length == 0 {
+        buf.push_str(header);
+        buf.push('\n');
+    } else if metadata.is_file() && !ends_with_newline(path)? {
+        // Separate interrupted bytes from the new record.
         buf.push('\n');
     }
     buf.push_str(&line);
     buf.push('\n');
+    if let Some(generation) = &verified {
+        generation.ensure_current(&file, path)?;
+    }
     file.write_all(buf.as_bytes())?;
     file.flush()?;
-    // Message durability matches the DB's WAL synchronous=NORMAL guarantees.
     file.sync_data()?;
+    binary_integrity::appended(path, file, previous_length + buf.len() as u64)?;
     Ok(())
 }
 
@@ -657,7 +1057,7 @@ pub fn append_message(
     let path = transcript_path(data_dir, session_id)?;
     append_line(
         &path,
-        Some(header_line(session_id, session_created_at)?),
+        Some((session_id, header_line(session_id, session_created_at)?)),
         tagged("message", record)?,
     )
     .with_context(|| format!("append transcript {}", path.display()))
@@ -673,7 +1073,7 @@ pub fn append_compaction(
     let path = transcript_path(data_dir, session_id)?;
     append_line(
         &path,
-        Some(header_line(session_id, session_created_at)?),
+        Some((session_id, header_line(session_id, session_created_at)?)),
         tagged("compaction", record)?,
     )
     .with_context(|| format!("append compaction {}", path.display()))
@@ -734,33 +1134,37 @@ pub fn read_transcript_window_with_layout(
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     for (offset, is_message) in wanted {
         reader
             .seek(SeekFrom::Start(offset))
             .with_context(|| format!("seek {}", path.display()))?;
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             continue;
         }
-        let trimmed = line.trim();
+        let Some(trimmed) = transcript_line(&line, &path) else {
+            continue;
+        };
         if is_message {
-            match serde_json::from_str::<MessageRecord>(trimmed) {
+            match binary_storage::read::<MessageRecord>(trimmed) {
                 Ok(record) => out.messages.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid message line");
                 }
             }
         } else {
-            match serde_json::from_str::<CompactionRecord>(trimmed) {
+            match binary_storage::read::<CompactionRecord>(trimmed) {
                 Ok(record) => out.compactions.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid compaction line");
                 }
             }
         }
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     Ok(out)
@@ -783,18 +1187,26 @@ pub fn read_transcript_window(
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let end = message_limit.map(|limit| message_start.saturating_add(limit));
     let mut message_index = 0usize;
     let mut out = TranscriptRead::default();
+    let mut first = true;
     loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
+        if first {
+            binary_migration::check_header(&line)?;
+            first = false;
+        }
+        let Some(trimmed) = transcript_line(&line, &path) else {
+            continue;
+        };
         // Classify by a bounded prefix scan: a full parse here walks every byte
         // of a large tool payload before the line is even selected.
-        let Some(kind) = sniff_line_kind(line.trim_end()) else {
+        let Some(kind) = sniff_line_kind(trimmed) else {
             tracing::warn!(path = %path.display(), "skipping unparseable transcript line");
             continue;
         };
@@ -804,16 +1216,18 @@ pub fn read_transcript_window(
                 message_index += 1;
                 let selected = index >= message_start && end.is_none_or(|limit| index < limit);
                 if selected {
-                    match serde_json::from_str::<MessageRecord>(line.trim()) {
+                    match binary_storage::read::<MessageRecord>(trimmed) {
                         Ok(record) => out.messages.push(record),
+                        Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                         Err(error) => {
                             tracing::warn!(path = %path.display(), %error, "skipping invalid message line");
                         }
                     }
                 }
             }
-            "compaction" => match serde_json::from_str::<CompactionRecord>(line.trim()) {
+            "compaction" => match binary_storage::read::<CompactionRecord>(trimmed) {
                 Ok(record) => out.compactions.push(record),
+                Err(error) if binary_storage::is_corruption(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error, "skipping invalid compaction line");
                 }
@@ -824,7 +1238,7 @@ pub fn read_transcript_window(
         // following read. The selected full-history path intentionally keeps
         // the buffer reusable because it is already paying for every record.
         if message_limit.is_some() && line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
     }
     Ok(out)
@@ -871,6 +1285,7 @@ pub fn write_transcript_with_compactions(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let original = verified_source(&path)?;
     let tmp = path.with_extension("jsonl.tmp");
     {
         let file = File::create(&tmp)?;
@@ -888,7 +1303,35 @@ pub fn write_transcript_with_compactions(
         writer.flush()?;
         writer.get_ref().sync_data()?;
     }
-    swap_into_place(&tmp, &path)
+    check_rewrite_source(original, &path)?;
+    swap_into_place(&tmp, &path)?;
+    crate::sessions::invalidate_transcript_layout(session_id);
+    Ok(())
+}
+
+fn verified_source(path: &Path) -> Result<Option<(BufReader<File>, binary_integrity::Generation)>> {
+    let mut reader = match File::open(path) {
+        Ok(file) => BufReader::new(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let generation = binary_integrity::verify(path, &mut reader)?;
+    Ok(Some((reader, generation)))
+}
+
+fn check_rewrite_source(
+    original: Option<(BufReader<File>, binary_integrity::Generation)>,
+    path: &Path,
+) -> Result<()> {
+    if let Some((reader, generation)) = original {
+        generation.ensure_current(reader.get_ref(), path)?;
+    } else {
+        anyhow::ensure!(
+            !path.try_exists()?,
+            "transcript appeared while preparing rewrite"
+        );
+    }
+    Ok(())
 }
 
 /// Swap a fully written temp file over its target, atomically.
@@ -903,6 +1346,7 @@ pub fn write_transcript_with_compactions(
 /// caller can still recover the newest content by hand.
 fn swap_into_place(tmp: &Path, path: &Path) -> Result<()> {
     fs::rename(tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    binary_integrity::invalidate(path);
     Ok(())
 }
 
@@ -915,30 +1359,34 @@ fn swap_into_place(tmp: &Path, path: &Path) -> Result<()> {
 /// newest messages the way a full `write_transcript` from a stale snapshot does.
 pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord) -> Result<bool> {
     let path = transcript_path(data_dir, session_id)?;
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+    let header = header_line(session_id, &record.created_at)?;
+    if binary_migration::prepare(&path, Some(&header))? {
+        crate::sessions::invalidate_transcript_layout(session_id);
+    }
+    let Some((mut reader, generation)) = verified_source(&path)? else {
+        return Ok(false);
     };
+    reader.seek(SeekFrom::Start(0))?;
     let replacement = tagged("message", record)?;
-    let mut body = String::with_capacity(raw.len() + replacement.len());
+    let mut updated = Vec::new();
+    let mut line = Vec::new();
     let mut replaced = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let is_target = !trimmed.is_empty()
-            && serde_json::from_str::<Value>(trimmed).is_ok_and(|value| {
-                value.get("type").and_then(Value::as_str) == Some("message")
-                    && value.get("id").and_then(Value::as_str) == Some(record.id.as_str())
-            });
-        // A retried append can leave the same id on two lines; keep-last dedupe
-        // means every copy has to carry the new metadata.
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let is_target = std::str::from_utf8(&line).ok().is_some_and(|text| {
+            sniff_line_kind(text) == Some("message")
+                && serde_json::from_str::<Value>(text).is_ok_and(|value| {
+                    value.get("id").and_then(Value::as_str) == Some(record.id.as_str())
+                })
+        });
+        // Keep every physical position, including older copies of a retried id.
         if is_target {
-            body.push_str(&replacement);
+            updated.extend_from_slice(replacement.as_bytes());
+            updated.push(b'\n');
             replaced = true;
         } else {
-            body.push_str(line);
+            updated.extend_from_slice(&line);
         }
-        body.push('\n');
+        line.clear();
     }
     if !replaced {
         return Ok(false);
@@ -947,11 +1395,13 @@ pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord)
     {
         let file = File::create(&tmp)?;
         let mut writer = BufWriter::new(file);
-        writer.write_all(body.as_bytes())?;
+        writer.write_all(&updated)?;
         writer.flush()?;
         writer.get_ref().sync_data()?;
     }
+    check_rewrite_source(Some((reader, generation)), &path)?;
     swap_into_place(&tmp, &path)?;
+    crate::sessions::invalidate_transcript_layout(session_id);
     Ok(true)
 }
 
@@ -1117,16 +1567,16 @@ pub fn read_revision(
     // (byte offset, line kind) of every matching line, oldest first.
     let mut matches: Vec<(u64, &'static str)> = Vec::new();
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
         // A rejected snapshot must not leave its capacity attached to every
         // following read.
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 {
             break;
         }
@@ -1134,10 +1584,15 @@ pub fn read_revision(
         // before the next record, which turns it into a complete line that this
         // head read rejects on its own; until then there is nothing after it to
         // find, so the scan is done.
-        if !line.ends_with('\n') {
+        if !line.ends_with(b"\n") {
             break;
         }
-        if let Some((kind, root, index)) = revision_line_head(line.trim()) {
+        if offset == 0 {
+            binary_migration::check_header(&line)?;
+        }
+        if let Some((kind, root, index)) =
+            transcript_line(&line, &path).and_then(revision_line_head)
+        {
             if root == root_user_id && index == revision_index {
                 matches.push((offset, kind));
             }
@@ -1146,25 +1601,25 @@ pub fn read_revision(
     }
     for (offset, kind) in matches.iter().rev() {
         if line.capacity() > 1024 * 1024 {
-            line = String::new();
+            line = Vec::new();
         }
         line.clear();
         reader.seek(SeekFrom::Start(*offset))?;
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             continue;
         }
-        let body = line.trim();
-        let decoded = if *kind == "revision_live" {
-            serde_json::from_str::<LiveRevisionRecord>(body)
-                .ok()
-                .map(RevisionPayload::Live)
-        } else {
-            serde_json::from_str::<RevisionRecord>(body)
-                .ok()
-                .map(RevisionPayload::Stored)
+        let Some(body) = transcript_line(&line, &path) else {
+            continue;
         };
-        if decoded.is_some() {
-            return Ok(decoded);
+        let decoded = if *kind == "revision_live" {
+            binary_storage::read::<LiveRevisionRecord>(body).map(RevisionPayload::Live)
+        } else {
+            binary_storage::read::<RevisionRecord>(body).map(RevisionPayload::Stored)
+        };
+        match decoded {
+            Ok(record) => return Ok(Some(record)),
+            Err(error) if binary_storage::is_corruption(&error) => return Err(error),
+            Err(_) => continue,
         }
     }
     Ok(None)
@@ -1185,11 +1640,14 @@ pub fn remove_session_files(data_dir: &Path, session_id: &str) {
     };
     for path in [
         transcript.with_extension("jsonl.tmp"),
+        transcript.with_extension("binary.tmp"),
         transcript,
+        revisions.with_extension("binary.tmp"),
         revisions,
         inflight.with_extension("json.tmp"),
         inflight,
     ] {
+        binary_integrity::invalidate(&path);
         if let Err(error) = fs::remove_file(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(path = %path.display(), %error, "transcript cleanup failed");
@@ -1236,6 +1694,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn history_recovers_when_an_interrupted_append_splits_utf8() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let stamp = "2026-07-26T00:00:00Z";
+        append_message(root, "s1", stamp, &record("m1", "Før")).unwrap();
+        append_message(root, "s1", stamp, &record("m2", "Anker")).unwrap();
+        append_compaction(root, "s1", stamp, &compaction()).unwrap();
+        let base = refresh_layout(root, "s1", TranscriptLayout::default()).unwrap();
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(transcript_path(root, "s1").unwrap())
+                .unwrap();
+            file.write_all(b"{\"type\":\"compaction\",\"id\":\"torn\",\"summary\":\"\xe2\x82")
+                .unwrap();
+        }
+
+        let interrupted = refresh_layout(root, "s1", base.clone()).unwrap();
+        assert_eq!(interrupted.file_len, base.file_len);
+        assert_eq!(interrupted.compaction_offsets, base.compaction_offsets);
+        append_message(root, "s1", stamp, &record("m3", "Efter")).unwrap();
+
+        let full = read_transcript_with_compactions(root, "s1").unwrap();
+        assert_eq!(
+            full.messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m1", "m2", "m3"]
+        );
+        assert_eq!(full.compactions.len(), 1);
+        assert_eq!(full.compactions[0].id, "compact-1");
+
+        let grown = refresh_layout(root, "s1", interrupted).unwrap();
+        assert_eq!(grown.message_count(), 3);
+        assert_eq!(grown.compaction_offsets, base.compaction_offsets);
+        let tail = read_transcript_window_with_layout(root, "s1", &grown, 2, Some(1)).unwrap();
+        assert_eq!(tail.messages[0].id, "m3");
+        assert_eq!(tail.compactions[0].id, "compact-1");
+    }
+
     fn record(id: &str, text: &str) -> MessageRecord {
         MessageRecord {
             id: id.into(),
@@ -1262,6 +1762,46 @@ mod tests {
             model_id: Some("model-1".into()),
             created_at: "2026-07-26T00:00:02Z".into(),
         }
+    }
+
+    #[test]
+    fn logical_history_reuses_the_index_and_picks_the_latest_complete_copy() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let stamp = "2026-07-26T00:00:00Z";
+        for id in ["first", "second", "third"] {
+            append_message(root, "s1", stamp, &record(id, id)).unwrap();
+        }
+        let physical = refresh_layout(root, "s1", TranscriptLayout::default()).unwrap();
+        let indexed = refresh_history_layout(root, "s1", physical).unwrap();
+        let reused = refresh_history_layout(root, "s1", indexed.clone()).unwrap();
+        assert!(Arc::ptr_eq(
+            indexed.history.as_ref().unwrap(),
+            reused.history.as_ref().unwrap()
+        ));
+        append_message(root, "s1", stamp, &record("first", "updated")).unwrap();
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(transcript_path(root, "s1").unwrap())
+                .unwrap();
+            file.write_all(b"{\"type\":\"message\",\"id\":\"first\",\"blocks\":[\n")
+                .unwrap();
+        }
+        let grown = refresh_history_layout(root, "s1", reused).unwrap();
+        let (tail, more) = read_history_page(root, "s1", &grown, None, 2).unwrap();
+        assert!(more);
+        assert_eq!(
+            tail.iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "third"]
+        );
+        let (head, more) = read_history_page(root, "s1", &grown, Some("second"), 2).unwrap();
+        assert!(!more);
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].id, "first");
+        assert_eq!(head[0].blocks[0]["text"], "updated");
     }
 
     #[test]
@@ -1894,6 +2434,37 @@ mod tests {
             panic!("the family the line actually names is still readable");
         };
         assert_eq!(found.messages.len(), 1);
+    }
+
+    #[test]
+    fn interrupted_utf8_revision_append_keeps_other_snapshots() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let revision = |index, text| RevisionRecord {
+            turns: Default::default(),
+            root_user_id: "u1".into(),
+            revision_index: index,
+            created_at: "2026-07-26T00:00:00Z".into(),
+            messages: vec![record("m1", text)],
+        };
+        append_revision(root, "s1", &revision(1, "Før")).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(revisions_path(root, "s1").unwrap())
+            .unwrap()
+            .write_all(b"{\"type\":\"revision\",\"messages\":[{\"text\":\"\xe2\x82")
+            .unwrap();
+        assert!(read_revision(root, "s1", "u1", 1).unwrap().is_some());
+
+        append_revision(root, "s1", &revision(2, "Efter")).unwrap();
+        for (index, text) in [(1, "Før"), (2, "Efter")] {
+            let Some(RevisionPayload::Stored(found)) =
+                read_revision(root, "s1", "u1", index).unwrap()
+            else {
+                panic!("expected stored revision {index}");
+            };
+            assert_eq!(found.messages[0].blocks[0]["text"], text);
+        }
     }
 
     /// A crash mid-append is terminated by the next append rather than repaired,

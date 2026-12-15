@@ -14,6 +14,7 @@ const { build } = require("esbuild");
 const temp = await mkdtemp(join(tmpdir(), "pi-rpc-unicode-"));
 const previousBinary = process.env.PI_DESKTOP_HOST_BIN;
 let host;
+let limitedHost;
 let sidecar;
 let server;
 const requests = [];
@@ -35,7 +36,11 @@ try {
   const bundle = join(temp, "transports.cjs");
   await build({
     stdin: {
-      contents: 'export { HostProcess } from "./apps/desktop/electron/main/host-process"; export { AgentSidecar } from "./apps/desktop/electron/main/agent-sidecar";',
+      contents: [
+        'export { HostProcess } from "./apps/desktop/electron/main/host-process";',
+        'export { HostProcess as RuntimeHostProcess } from "./packages/host-runtime/src/host-process";',
+        'export { AgentSidecar } from "./apps/desktop/electron/main/agent-sidecar";',
+      ].join("\n"),
       resolveDir: root,
       loader: "ts",
     },
@@ -46,7 +51,7 @@ try {
     // Keep production development-path resolution pointed at this candidate.
     define: { __dirname: JSON.stringify(join(root, "apps/desktop/electron/main")) },
   });
-  const { HostProcess, AgentSidecar } = require(bundle);
+  const { HostProcess, RuntimeHostProcess, AgentSidecar } = require(bundle);
   process.env.PI_DESKTOP_HOST_BIN ??= join(root, "target/debug", `pi-desktop-host-core${process.platform === "win32" ? ".exe" : ""}`);
   host = new HostProcess(join(temp, "data"), () => {});
   await deadline(host.handshake());
@@ -121,7 +126,47 @@ try {
   console.log("PASS prompt, history proxy, streamed answer, and saved answer preserve Unicode");
   await deadline(sidecar.call("sidecar.health"));
   console.log("PASS sidecar requests, error replies, and subsequent health request");
+
+  const limitDataDir = join(temp, "response-limit");
+  const content = text.repeat(512);
+  limitedHost = new RuntimeHostProcess({
+    binaryPath: process.env.PI_DESKTOP_HOST_BIN,
+    dataDir: limitDataDir,
+    maxResponseLineCodeUnits: 2048,
+    onStderr: () => {},
+  });
+  await deadline(limitedHost.handshake());
+  const oversized = (await deadline(limitedHost.call("session.create", {
+    title: "Oversized restore", mode: "agent", projectPath: temp,
+  }))).session.id;
+  const unaffected = (await deadline(limitedHost.call("session.create", {
+    title: "Unaffected restore", mode: "agent", projectPath: temp,
+  }))).session.id;
+  for (const [id, value] of [[oversized, content], [unaffected, text]]) {
+    await deadline(limitedHost.call("session.appendMessage", {
+      sessionId: id,
+      message: { id: `row-${id}`, role: "user", content: value, createdAt: new Date().toISOString(), status: "complete" },
+    }));
+  }
+  const rejected = assert.rejects(deadline(limitedHost.call("session.restoreContext", { id: oversized })),
+    (error) => error.errorCode === "LIMIT_EXCEEDED" && error.data?.scope === "host-response");
+  const restored = deadline(limitedHost.call("session.restoreContext", { id: unaffected }));
+  const [, small] = await Promise.all([rejected, restored]);
+  assert.equal(small.messages[0].content, text);
+  assert.equal(limitedHost.isAvailable(), true);
+  await deadline(limitedHost.dispose());
+
+  limitedHost = new RuntimeHostProcess({
+    binaryPath: process.env.PI_DESKTOP_HOST_BIN,
+    dataDir: limitDataDir,
+    onStderr: () => {},
+  });
+  await deadline(limitedHost.handshake());
+  const recovered = await deadline(limitedHost.call("session.restoreContext", { id: oversized }));
+  assert.equal(recovered.messages[0].content, content);
+  console.log("PASS oversized Host frame rejected only its own restore, and the complete row survived restart");
 } finally {
+  await limitedHost?.dispose();
   await sidecar?.dispose();
   await host?.dispose();
   if (server) {

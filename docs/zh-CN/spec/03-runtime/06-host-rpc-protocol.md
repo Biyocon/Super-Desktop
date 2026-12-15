@@ -24,6 +24,10 @@ MVP 传输决策 (**D001**)：
   所有 Node stdio 读取器会跨输入块保留 UTF-8 字符，并在传输关闭时释放缓冲片段和监听器。
   为兼容起见，EOF 时接受最后一帧未以换行结束的情况。
 - 非法 JSON 帧会先产出仅含字节长度、不含载荷文本的诊断，然后丢弃。后续完整帧仍可读。现有会话文本不会被改写或迁移。
+- 宿主 stdout 接受不超过 JavaScript 引擎字符串长度上限的帧，按 UTF-16 代码单元计量。
+  响应超限时，读取器丢弃该帧直到 LF，并通过响应开头的 ID 拒绝相应请求，
+  返回 `LIMIT_EXCEEDED` 和 `data.scope: "host-response"`。诊断仅记录长度。
+  后续响应和通知仍可读取，转录本内容保持完整。
 - 编码：UTF-8
 - Request/response：JSON-RPC 2.0 风格
 
@@ -239,8 +243,25 @@ type ToolBudgetHealth = {
   Whole-session, non-assistant, streaming/error, or live-turn anchors return
   `CONFLICT`, normalized by Electron to `AGENT_BUSY`. The source turn continues
   without sharing runtime state with the child.
+- `session.getMetadata` — 返回会话摘要，无需打开转录本。
+- `session.historyPage` — 按正数 `messageLimit` 返回完整消息和 `hasMoreBefore`，
+  如有 `beforeItemId` 则从该消息之前读取。远程宿主使用它读取快照和较早历史。
+  重复的消息 ID 保留首次出现的位置，并读取最新的完整记录。
+- `session.restoreContext` — 按时间顺序分页读取模型和插件所需的完整消息。
+  首次发送 `{ id }`，随后将返回的 `nextCursor` 作为 `cursor` 传回，直至其为 null。
+  每页最多 32 条消息，目标大小为 8 MiB。较大的记录也会完整返回。
+  仅第一页返回最新的压缩检查点。写入转录本或宿主重启后，游标失效。
+  收到 `CONFLICT` 时，运行时丢弃已读取的页面并从头重试一次。
+  会话不存在时返回 `NOT_FOUND`。
+  默认读取完整转录本。`scope: { kind: "parent" }` 读取所有顶层记录和最新检查点。
+  Sidecar 使用 `scope: { kind: "model" }` 从最新检查点附近恢复，保留跨越该位置的工具组所需的助手消息。
+  更早的 Task 元数据通过 `archivedTasks` 单独传输。缺少锚点时，从头读取顶层历史而不应用检查点。
+  如果 `omittedPrefix` 为 true，且模型消息转换丢弃锚点，sidecar 使用 `kind: "parent"` 重新读取。
+  `scope: { kind: "delegation", parentToolCallIds }` 只读取对应 Task 的子记录，
+  无检查点。续页须沿用相同的范围和游标，游标位置包含跳过的记录。
 - `session.get`
-- `session.delete`
+- `session.delete` 在移除会话行、转录本或附属数据之前，拒绝仍有运行中轮次的会话并返回 `CONFLICT`。
+  检查与删除共用宿主 RPC 锁；空闲或未知会话仍返回原有的 `{ ok: boolean }` 结果。
 - `session.getScratchPath` — 会话的 scratch 目录（D114），按需创建
 - `session.rename`
 - `session.configure` — 以原子方式持久保存 `mode`、`providerId`、`modelId`，
@@ -259,6 +280,9 @@ type ToolBudgetHealth = {
 - `session.recoverInflightMessages` — 仅供 Electron 主进程在 outbox 排空后调用的扫描
   （D327）。把最终行从未落盘的残留检查点提升写入转录，回合已 `completed` 的提升为
   `complete`。启动恢复会跳过已完成回合，以便 outbox 先追加。返回 `{ ok, count }`。
+- `session.confirmDelegationRows` — 通过转录本索引核对 `{ id, rows }`。
+  每项包含 `id`、`parentToolCallId` 和 `agentName`。
+  返回会话内完全匹配的 `{ persistedIds }`，供 sidecar 释放内存中的记录内容。
 - `session.appendCompaction` — 仅附加最新类型的 sidecar
   模型上下文检查点。它需要非空 checkpoint/summary/boundary
 ids 和非负 `tokensBefore`；它不会插入 message/search 行
@@ -288,6 +312,14 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
   已归档的活动变体会被刷新，而不是跳过。
   回合完成调用者使用它而不是
   `session.get` + `session.replaceMessages`
+- `session.deleteMessage({ sessionId, messageId })` 删除一条非用户记录，
+  或删除用户提示及下一条用户提示之前的记录。保留归档修订系列及其余消息的回合归属。
+  目标不存在时返回 `{ ok: true, deleted: false, deletedCount: 0 }`。活动回合中的目标拒绝删除。
+- `session.retractPendingPrompt({ sessionId, userMessageId, turnId? })`
+  在所属回合停止后撤回最后一条尚未得到回复的用户提示。宿主检查持久回合归属、
+  补充输入标记及当前检查点。拒绝时返回 `{ ok: true, retracted: false,
+  removedCount: 0, reason }`，历史保持原样。成功时返回 `{ ok: true,
+  retracted: true, removedCount }`。
 - `session.listRevisions` — 列出根用户系列的线性变体
 - `session.activateRevision` — 用 `prefix + branch` 替换实时转录
   并标记根寻呼机元数据。切换前它先从持久转录本重新归档该系列的实时
@@ -295,6 +327,9 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
   归档的分支存为新变体），因此上次归档之后追加的内容不会丢失。当该系列
   存在于持久转录本中时，恢复分支之前的前缀取自转录本而非调用方。幸存
   消息保留所属的 `turn_id`
+  `requireCanonicalPrefix: true` 要求系列存在于持久转录本中。宿主拒绝活动回合
+  并且不使用上传的前缀。`returnMessages: false` 在切换后只返回 `{ ok: true }`，
+  调用方可用 `session.get` 分页读取；既有调用方默认收到 `{ messages }`。
 - `session.beginTurn`
 - `session.queuePush` / `session.queueList` / `session.queueRemove` /
   `session.queuePrioritize` / `session.queueReorder` —— Host 拥有的回合队列
@@ -325,7 +360,7 @@ ids 和非负 `tokensBefore`；它不会插入 message/search 行
 - `plugin.session.list` / `plugin.session.get` / `plugin.session.listMessages` —
   只读取调用插件自己导入且仍处于活动状态的会话
 - `plugin.session.rename` — 重命名自己拥有的活动导入会话
-- `plugin.session.delete` — `trash` 隐藏并保留转录本；`purge` 删除并允许重新导入
+- `plugin.session.delete` — `trash` 隐藏并保留转录本；`purge` 删除并允许重新导入。两种模式都在验证插件所有权后对运行中的轮次返回 `CONFLICT`；其他插件仍收到 `NOT_FOUND`，无法据此获知会话存在。
 - `plugin.usage.listTurns` — 未删除会话的已完成 turn 事实页（标识符与 token
   计数，绝不含消息正文）。由 Electron main 用 `usage.read` 鉴权。增量方法，
   不升协议版本。
@@ -905,7 +940,7 @@ JSON-RPC 错误携带一个数字 `code` 以及 `data.errorCode`，后者是来�
 | -32029 | HOST_OVERLOADED | RPC 调度程序容量已耗尽 |
 | -32601 | — | 未知方法 |
 | -32700 | — | 无法解析的请求行 |
-| 1002 | LIMIT_EXCEEDED | 超过 64 MiB 的 NDJSON 请求行；Electron 在写入管道前拒绝；若主机仍读到该行，则读完余下部分、尽量从截断前缀取出请求 id 再应答，stdin 读取器继续运行 |
+| 1002 | LIMIT_EXCEEDED | 超过 64 MiB 的 NDJSON 请求行；Electron 在写入管道前拒绝；若主机仍读到该行，则读完余下部分、尽量从截断前缀取出请求 id 再应答，stdin 读取器继续运行。宿主响应超过 JavaScript 字符串长度上限时，同样返回该错误码，范围为 `host-response`，stdout 继续处理下一帧 |
 
 
 工具结果（`TOOL_DENIED`、`TOOL_TIMEOUT`、`PATH_OUTSIDE_WORKSPACE`、

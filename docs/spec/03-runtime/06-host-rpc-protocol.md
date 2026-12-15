@@ -24,6 +24,12 @@ MVP transport decision (**D001**):
 - Invalid JSON frames produce a diagnostic containing only the byte length,
   never payload text, before being discarded. Later complete frames remain
   readable. Existing session text is not rewritten or migrated.
+- Host stdout accepts frames up to the JavaScript engine's string length
+  ceiling, measured in UTF-16 code units. When a reply exceeds that ceiling,
+  the reader drains it through LF and rejects the matching request with
+  `LIMIT_EXCEEDED` and `data.scope: "host-response"`. Correlation uses the ID
+  at the start of the Host reply. Diagnostics report lengths only. Later
+  responses and notifications remain readable, and the transcript stays intact.
 - Encoding: UTF-8
 - Request/response: JSON-RPC 2.0 style
 
@@ -297,13 +303,36 @@ to later refresh and inference; the vendor picker does not collect them.
   Whole-session, non-assistant, streaming/error, or live-turn anchors return
   `CONFLICT`, normalized by Electron to `AGENT_BUSY`. The source turn continues
   without sharing runtime state with the child.
+- `session.getMetadata` — returns the session summary without opening the transcript.
+- `session.historyPage` — returns complete messages and `hasMoreBefore` for the
+  positive `messageLimit`, before `beforeItemId` when supplied. The remote Host
+  uses this method for snapshots and older history. A repeated message ID
+  keeps its first position and reads its latest complete record.
+- `session.restoreContext` — reads complete messages oldest first for model and
+  plugin context. Send `{ id }` for the first page, then echo `nextCursor`
+  in `cursor` until `nextCursor` is null. A page has up to 32 messages and
+  targets 8 MiB of transcript data. Large records are returned whole. The
+  latest compaction checkpoint is returned only on the first page. Cursors
+  expire after a transcript write or Host restart. On `CONFLICT`, the runtime
+  discards the pages and retries once from the beginning. An unknown session
+  returns `NOT_FOUND`. The default scope is the full transcript. Use
+  `scope: { kind: "parent" }` for all top-level rows and the latest checkpoint.
+  The sidecar uses `scope: { kind: "model" }` to start near the latest
+  checkpoint's anchor. It retains the preceding assistant carrier when a
+  tool group crosses the anchor. Earlier Task metadata travels in
+  `archivedTasks`, outside the model messages. A missing anchor triggers a
+  full parent history read without a checkpoint. If `omittedPrefix` is true
+  and message conversion removes the anchor, the sidecar retries with
+  `kind: "parent"`. Use `scope: { kind: "delegation", parentToolCallIds }` for the child rows of
+  the specified Task calls, without a checkpoint. Continue with the same
+  scope and cursor. The cursor's position advances over skipped rows.
 - `session.get` — accepts an optional renderer read window:
   `messageBefore` is the exclusive zero-based end offset, `messageLimit` is
   the positive page size, and `contentLimit` is the positive character budget
   for the derived display projection. The response includes
   `messageStart` and `hasMoreBefore` when a window is requested. Omitting all
-  three options returns the complete lossless UI projection for sidecar and
-  mutation callers. Window offsets are physical transcript message-line
+  three options returns the complete lossless UI projection for callers that
+  need a session detail. Window offsets are physical transcript message-line
   positions, clamped against the cached transcript layout rather than the
   deduplicated session index counter, and a window is served by seeking to its
   first selected line instead of scanning the history before it.
@@ -317,7 +346,10 @@ to later refresh and inference; the vendor picker does not collect them.
   contains the latest matching Task tool-call projection from the same canonical
   transcript. It is capped separately and does not widen the window or alter its
   cursors. Ordinary and uncapped reads omit this navigation-only field.
-- `session.delete`
+- `session.delete` refuses a session with a running turn as `CONFLICT` before
+  removing the session row, transcript, or side data. The check and deletion
+  share the host RPC lock; an idle or unknown session retains its existing
+  `{ ok: boolean }` result.
 - `session.getScratchPath` — the session's scratch directory (D114), created
   on demand
 - `session.rename({ id, title })` trims and validates the title at the host
@@ -354,6 +386,10 @@ to later refresh and inference; the vendor picker does not collect them.
   (D327). Promotes leftover checkpoints whose final row never landed,
   including `completed` turns as `complete`. Boot recovery skips completed
   leftovers so the outbox can append first. Returns `{ ok, count }`.
+- `session.confirmDelegationRows` — checks `{ id, rows }` against the
+  canonical history index. Each row reference carries `id`,
+  `parentToolCallId`, and `agentName`. Returns `{ persistedIds }` for exact
+  matches in the session so the sidecar can release their in-memory bodies.
 - `session.appendCompaction` — sidecar-only append of the newest typed
   model-context checkpoint. It requires non-empty checkpoint/summary/boundary
   ids and non-negative `tokensBefore`; it does not insert a message/search row
@@ -392,6 +428,17 @@ to later refresh and inference; the vendor picker does not collect them.
   An already-archived active variant is refreshed, not skipped.
   Turn-completion callers use this instead of
   `session.get` + `session.replaceMessages`
+- `session.deleteMessage({ sessionId, messageId })` deletes a non-user row
+  or a user prompt and the rows up to the next user prompt. It preserves
+  archived revision families and surviving turn attribution. An unknown
+  message returns `{ ok: true, deleted: false, deletedCount: 0 }`. An existing
+  target in a running turn is refused.
+- `session.retractPendingPrompt({ sessionId, userMessageId, turnId? })`
+  retracts a final unanswered user prompt after its owning turn stops. Host
+  checks durable turn attribution, steering, and any in-flight checkpoint.
+  A refusal returns `{ ok: true, retracted: false, removedCount: 0, reason }`
+  and preserves history. On success it returns `{ ok: true, retracted: true,
+  removedCount }`.
 - `session.listRevisions` — list linear variants for a root user family
 - `session.activateRevision` — replace live transcript with `prefix + branch`
   and stamp root pager metadata. Before the switch it re-archives the live
@@ -401,6 +448,11 @@ to later refresh and inference; the vendor picker does not collect them.
   last archive is lost. When the family is present in the durable transcript,
   the prefix in front of the restored branch is taken from there rather than
   from the caller. Surviving messages keep their owning `turn_id`
+  With `requireCanonicalPrefix: true`, Host requires the family in the durable
+  transcript, refuses a running turn, and never uses an uploaded prefix.
+  `returnMessages: false` returns only `{ ok: true }` after the switch, so the
+  caller can load a bounded display window via `session.get`. The return
+  value defaults to `{ messages }` for existing callers.
 - `session.beginTurn({ sessionId, providerId?, modelId?, sessionMessageId? })` —
   starts one durable turn. When `sessionMessageId` is present, host-core
   atomically verifies that the queued collaboration delivery targets this
@@ -441,7 +493,9 @@ Electron main after plugin permission and manifest-source checks:
   read only the calling plugin's active imported sessions
 - `plugin.session.rename` — rename an owned active imported session
 - `plugin.session.delete` — `trash` hides and retains the transcript; `purge`
-  removes it and permits re-import
+  removes it and permits re-import. Both modes refuse a running turn with
+  `CONFLICT` after checking plugin ownership, so another plugin still receives
+  `NOT_FOUND` rather than learning that the session exists.
 - `plugin.usage.listTurns` — keyset page of completed-turn facts (identifiers
   and token counters, never a message body) for non-deleted sessions. Gated
   in Electron main by `usage.read`. Additive; no protocol version bump.
@@ -1125,7 +1179,7 @@ numeric slot; the string is the contract, the number is transport detail.
 | -32029 | HOST_OVERLOADED | RPC dispatcher capacity exhausted |
 | -32601 | — | unknown method |
 | -32700 | — | unparseable request line |
-| 1002 | LIMIT_EXCEEDED | an NDJSON request line over 64 MiB; Electron rejects the write before it reaches the pipe; if the host still sees it, the remainder of the line is drained, the reply keeps the request id when it can be peeked from the prefix, and the stdin reader keeps running |
+| 1002 | LIMIT_EXCEEDED | an NDJSON request line over 64 MiB; Electron rejects the write before it reaches the pipe; if the host still sees it, the remainder of the line is drained, the reply keeps the request id when it can be peeked from the prefix, and the stdin reader keeps running. A Host response beyond the JavaScript string ceiling returns the same code to its caller with scope `host-response`; stdout continues at the next frame |
 
 
 Tool outcomes (`TOOL_DENIED`, `TOOL_TIMEOUT`, `PATH_OUTSIDE_WORKSPACE`,

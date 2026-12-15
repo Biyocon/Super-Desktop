@@ -86,7 +86,17 @@ export class MainProcessState {
   broadcastAppearanceSignature = "";
 
   approvedExecutionDrain: Promise<void> | null = null;
-  notificationViewingSessionId: string | null = null;
+  private viewingSessionId: string | null = null;
+
+  get notificationViewingSessionId(): string | null {
+    return this.viewingSessionId;
+  }
+
+  set notificationViewingSessionId(value: string | null) {
+    if (this.viewingSessionId === value) return;
+    this.viewingSessionId = value;
+    void this.sidecar?.call("sidecar.configure", { foregroundSessionId: value }).catch(() => undefined);
+  }
   readonly windowsAllowedToClose = new WeakSet<BrowserWindow>();
 
   readonly launcherState: LauncherState;

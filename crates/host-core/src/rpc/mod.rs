@@ -614,7 +614,7 @@ fn permission_parent_param(params: &Value) -> Result<Option<String>, JsonRpcErro
 /// `session.delete` and `projects.remove` so removing a project cleans up
 /// exactly the same side data as deleting one session.
 fn drop_session_side_data(st: &AppState, id: &str) {
-    scratch::remove_session_dir(&st.data_dir, id);
+    scratch::retire_session_dir(&st.data_dir, id);
     review::remove_session(&st.data_dir, id);
     st.hashline.drop_session(id);
 }
@@ -2352,6 +2352,104 @@ async fn handle_request(
             };
             Ok(json!({ "session": session }))
         }
+        "session.getMetadata" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let session = sessions::session_summary(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "session": session }))
+        }
+        "session.historyPage" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let limit = params
+                .get("messageLimit")
+                .and_then(Value::as_u64)
+                .filter(|limit| *limit > 0)
+                .and_then(|limit| usize::try_from(limit).ok())
+                .ok_or_else(|| rpc_err(1002, "positive messageLimit required", "INVALID_PARAMS"))?;
+            let before = match params.get("beforeItemId") {
+                None => None,
+                Some(Value::String(id)) => Some(id.as_str()),
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "beforeItemId must be a string",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
+            let st = state.lock().await;
+            let (messages, has_more_before) = sessions::history_page(&st.db, id, before, limit)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "messages": messages, "hasMoreBefore": has_more_before }))
+        }
+        "session.confirmDelegationRows" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let rows = serde_json::from_value(params.get("rows").cloned().unwrap_or(Value::Null))
+                .map_err(|_| {
+                rpc_err(1002, "invalid delegation row references", "INVALID_PARAMS")
+            })?;
+            let st = state.lock().await;
+            let ids = sessions::confirm_delegation_rows(&st.db, id, rows)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "persistedIds": ids }))
+        }
+        "session.restoreContext" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let cursor = params
+                .get("cursor")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| rpc_err(1002, "invalid restore cursor", "INVALID_PARAMS"))?;
+            let scope = params
+                .get("scope")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| rpc_err(1002, "invalid restore scope", "INVALID_PARAMS"))?
+                .unwrap_or_default();
+            let st = state.lock().await;
+            if sessions::session_summary(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .is_none()
+            {
+                return Err(rpc_err(1007, "session not found", "NOT_FOUND"));
+            }
+            let page = sessions::restore_context(&st.db, id, cursor.as_ref(), &scope)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .ok_or_else(|| rpc_err(1008, "context restore cursor is stale", "CONFLICT"))?;
+            let messages: Vec<_> = page
+                .messages
+                .into_iter()
+                .map(sessions::record_to_ui)
+                .collect();
+            let archived_tasks: Vec<_> = page
+                .archived_tasks
+                .into_iter()
+                .map(sessions::archived_task_index)
+                .collect();
+            Ok(json!({
+                "messages": messages,
+                "archivedTasks": archived_tasks,
+                "omittedPrefix": page.omitted_prefix,
+                "compaction": page.compaction,
+                "nextCursor": page.next_cursor,
+            }))
+        }
         "session.get" => {
             let id = params
                 .get("id")
@@ -2440,6 +2538,11 @@ async fn handle_request(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
+            if sessions::session_has_running_turn(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+            {
+                return Err(rpc_err(1008, "session has a running turn", "CONFLICT"));
+            }
             let ok = sessions::delete_session(&st.db, id)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             if ok {
@@ -2545,6 +2648,55 @@ async fn handle_request(
             sessions::replace_messages(&st.db, session_id, &messages)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "ok": true }))
+        }
+        "session.deleteMessage" | "session.retractPendingPrompt" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let target_key = if method == "session.deleteMessage" {
+                "messageId"
+            } else {
+                "userMessageId"
+            };
+            let target_id = params
+                .get(target_key)
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, format!("{target_key} required"), "INVALID_PARAMS"))?;
+            let turn_id = match params.get("turnId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) if !id.trim().is_empty() => Some(id.as_str()),
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "turnId must be a nonempty string",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
+            let st = state.lock().await;
+            let result = if method == "session.deleteMessage" {
+                sessions::delete_message(&st.db, session_id, target_id)
+                    .and_then(|result| Ok(serde_json::to_value(result)?))
+            } else {
+                sessions::retract_pending_prompt(&st.db, session_id, target_id, turn_id)
+                    .and_then(|result| Ok(serde_json::to_value(result)?))
+            };
+            result.map_err(|error| {
+                let message = error.to_string();
+                let code = if message.starts_with("NOT_FOUND") {
+                    "NOT_FOUND"
+                } else if message.starts_with("TURN_RUNNING") {
+                    "TURN_RUNNING"
+                } else if message.starts_with("PERMISSION_DENIED") {
+                    "PERMISSION_DENIED"
+                } else {
+                    "INTERNAL"
+                };
+                rpc_err(if code == "NOT_FOUND" { 1007 } else { 1000 }, message, code)
+            })
         }
         "session.truncateFrom" => {
             let session_id = params
@@ -2655,16 +2807,51 @@ async fn handle_request(
             let prefix: Vec<UiMessage> =
                 serde_json::from_value(params.get("prefix").cloned().unwrap_or_else(|| json!([])))
                     .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            let require_canonical = match params.get("requireCanonicalPrefix") {
+                None => false,
+                Some(Value::Bool(required)) => *required,
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "requireCanonicalPrefix must be a boolean",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
+            let return_messages = match params.get("returnMessages") {
+                None => true,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "returnMessages must be a boolean",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
             let st = state.lock().await;
-            let messages = sessions::activate_message_revision(
-                &st.db,
-                session_id,
-                root_user_id,
-                revision_index,
-                &prefix,
-            )
+            let messages = if require_canonical {
+                sessions::activate_message_revision_canonical(
+                    &st.db,
+                    session_id,
+                    root_user_id,
+                    revision_index,
+                )
+            } else {
+                sessions::activate_message_revision(
+                    &st.db,
+                    session_id,
+                    root_user_id,
+                    revision_index,
+                    &prefix,
+                )
+            }
             .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
-            Ok(json!({ "messages": messages }))
+            Ok(if return_messages {
+                json!({ "messages": messages })
+            } else {
+                json!({ "ok": true })
+            })
         }
         "session.getScratchPath" => {
             let session_id = params
@@ -5637,6 +5824,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_delete_refuses_running_turn_and_preserves_transcript() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut app_state = AppState::open(data_dir.path()).unwrap();
+        app_state.handshook = true;
+        let session_id = sessions::create_session_with_options(
+            &app_state.db,
+            sessions::SessionCreateOptions::default(),
+        )
+        .unwrap()
+        .id;
+        let state = Arc::new(Mutex::new(app_state));
+        append_test_message(state.clone(), &session_id, "keep-me").await;
+        let transcript = crate::transcripts::transcript_path(data_dir.path(), &session_id).unwrap();
+        assert!(transcript.exists());
+
+        let started = handle_request(
+            state.clone(),
+            "session.beginTurn",
+            json!({ "sessionId": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let turn_id = started["turnId"].as_str().unwrap().to_string();
+
+        let error = handle_request(
+            state.clone(),
+            "session.delete",
+            json!({ "id": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .expect_err("a running turn prevents direct host deletion");
+        assert_eq!(error.code, 1008);
+        assert_eq!(error.data.unwrap()["errorCode"], "CONFLICT");
+        assert!(transcript.exists());
+        {
+            let st = state.lock().await;
+            assert!(sessions::get_session(&st.db, &session_id)
+                .unwrap()
+                .is_some());
+            assert!(sessions::session_has_running_turn(&st.db, &session_id).unwrap());
+        }
+
+        handle_request(
+            state.clone(),
+            "session.endTurn",
+            json!({ "turnId": turn_id, "status": "completed" }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let result = handle_request(
+            state,
+            "session.delete",
+            json!({ "id": session_id }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["ok"], true);
+        assert!(!transcript.exists());
+    }
+
+    #[tokio::test]
     async fn session_create_rpc_inherits_optional_permission_mode() {
         let data_dir = tempfile::tempdir().unwrap();
         let mut app_state = AppState::open(data_dir.path()).unwrap();
@@ -5805,6 +6057,37 @@ mod tests {
         )
         .await
         .unwrap();
+        let turn_id = {
+            let st = state.lock().await;
+            sessions::begin_turn(&st.db, &session_id, None, None).unwrap()
+        };
+        let transcript = crate::transcripts::transcript_path(data_dir.path(), &session_id).unwrap();
+        for mode in ["trash", "purge"] {
+            let error = handle_request(
+                state.clone(),
+                "plugin.session.delete",
+                json!({ "pluginId": "plugin.one", "sessionId": session_id, "mode": mode }),
+                tx.clone(),
+            )
+            .await
+            .expect_err("a running turn prevents plugin deletion");
+            assert_eq!(error.code, 1008);
+            assert_eq!(error.data.unwrap()["errorCode"], "CONFLICT");
+            assert!(transcript.exists());
+        }
+        let other_plugin = handle_request(
+            state.clone(),
+            "plugin.session.delete",
+            json!({ "pluginId": "plugin.two", "sessionId": session_id, "mode": "purge" }),
+            tx.clone(),
+        )
+        .await
+        .expect_err("a different plugin must not learn that a running session exists");
+        assert_eq!(other_plugin.code, 1007);
+        {
+            let st = state.lock().await;
+            sessions::end_turn(&st.db, &turn_id, "completed", None, None, false).unwrap();
+        }
         handle_request(
             state.clone(),
             "plugin.session.delete",

@@ -116,6 +116,39 @@ function observeModelIdReads(model) {
   return () => reads;
 }
 
+test("retired Sonnet metadata fills only an exact custom relay miss", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-retired-relay-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, "api.json");
+  await writeFile(catalogPath, JSON.stringify(catalogFixture), "utf8");
+  let refreshed = catalogFixture;
+  const catalog = new ModelsDevCatalog({
+    catalogPath, fetchImpl: async () => responseFor(refreshed),
+  });
+  assert.equal(await catalog.ensureLoaded(), true);
+
+  const relay = { vendorKey: "custom", baseUrl: "https://relay.example/v1" };
+  const modelId = "claude-sonnet-4-5";
+  for (const id of [modelId, "claude-sonnet-4-5-20250929"]) {
+    const model = catalog.findModel({ ...relay, modelId: id });
+    assert.ok(model);
+    assert.equal(model.limit.context, 200_000);
+    assert.equal(model.limit.output, 64_000);
+    assert.equal(model.toolCall, true);
+    assert.equal(model.cost, undefined);
+    assert.equal(model.providerApi, undefined);
+    assert.equal(modelConfigFromModelsDev(model, relay.baseUrl).baseUrl, relay.baseUrl);
+  }
+  assert.equal(catalog.findModel({ ...relay, modelId: `${modelId}-thinking` }), undefined);
+  assert.equal(catalog.findModel({ ...relay, baseUrl: "https://api.anthropic.com", modelId }), undefined);
+  assert.equal(catalog.findModel({ ...relay, vendorKey: "anthropic", modelId }), undefined);
+  assert.equal(catalog.getStatus().modelCount, Object.keys(catalogFixture.anthropic.models).length);
+
+  refreshed = { anthropic: { models: { [modelId]: { id: modelId, limit: { context: 123_456 } } } } };
+  assert.equal(await catalog.refresh(), true);
+  assert.equal(catalog.findModel({ ...relay, modelId })?.limit.context, 123_456);
+});
+
 test("repeated model matches and misses resolve through the bounded catalog index", async (t) => {
   const catalog = await loadFixtureCatalog(t);
   const input = { vendorKey: "anthropic", modelId: "claude-opus-4.6" };

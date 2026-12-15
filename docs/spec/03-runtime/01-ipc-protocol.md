@@ -306,17 +306,22 @@ type AgentAbortRequest = {
 ```
 
 The abort request and response carry no Composer draft or file-reference data.
-If renderer smart Stop undoes an unanswered user turn, restoration comes from
-the renderer's session/turn-scoped pre-serialization snapshot; the existing
-transcript rewrite removes the sent row without changing protocol version. That
-rewrite is computed from the full durable transcript (`session.get` without a
-window) merged with the live rows, never from the renderer's paged,
-display-capped window, and it is re-evaluated on that merge: a reply row that
-landed between the abort and the read turns the undo into a settle (D299). A
-Stop that finds a started reply settles it in renderer memory only (streaming
-assistant → `aborted`, running tools → error) and performs no transcript
-rewrite; the durable copy is the runtime's own aborted final row or, if that
-never arrives, the host's promoted in-flight checkpoint.
+Local abort returns the owning `turnId` when one was active. For smart Stop, the
+renderer requests `sessionRetractPendingPrompt` with the prompt and turn IDs.
+Host checks the durable turn, its replies and its checkpoint. The renderer
+restores its original draft only after Host acknowledges the retraction.
+If a reply has started, the runtime's aborted final row or the promoted
+in-flight checkpoint remains the durable copy. Native Pi and remote Stop use
+their own session routes.
+
+Local message deletion and revision activation use `sessionDeleteMessage` and
+`sessionActivateRevision` with stable IDs. Revision activation requests the
+durable prefix and a compact acknowledgement. After a successful mutation
+the renderer reads a bounded transcript window. Main serializes rewrites
+with turn admission, flushes checkpoints, and drains pending messages.
+It defers sidecar callbacks during the write. A completed rewrite suppresses
+callbacks from prior turns, and a failed or unchanged rewrite releases the
+held callbacks in order.
 
 ### 5.4 compact (protocol v10)
 
@@ -740,6 +745,15 @@ operation settles on its matching `compaction_end`, and threshold/overflow
 compaction stays inside the active agent run. There is no pre-computed phase to
 distinguish (D203).
 
+Manual compaction holds the session operation while checking active turns and
+resolving settings, session, and runtime launch. A second compaction is refused
+while the first is pending. Before releasing the operation for the sidecar
+call, Main marks the session as compacting; a prompt that acquires the
+operation during that call returns `AGENT_BUSY`. The owning compaction clears
+the mark when its sidecar call settles. If the RPC times out, the mark remains
+until a later sidecar status read reports the session idle; failed status reads
+leave it in place. Stop can reach the sidecar while compaction is in flight.
+
 `compaction_end.mark` is present whenever a checkpoint was installed. It is the
 renderer's whole view of that compaction: `id`, the `throughMessageId` anchor the
 transcript row sits after, `generation` (how many checkpoints this session has
@@ -1034,7 +1048,11 @@ Minimal interface:
   forwards to `search.context`. This read-only text window is separate from
   `session/get` and must never enter the renderer's live transcript cache.
   Both channels are explicitly included in the preload IPC allowlist.
-- `session/delete`
+- `session/delete` acquires the session operation before checking for a running
+  turn or manual compaction. A busy session returns `AGENT_BUSY` without deleting its transcript,
+  side data, or runtime state; a successful delete holds the operation through
+  the host cascade and sidecar disposal. A remote RACP `CONFLICT` from
+  `session/delete` also becomes `AGENT_BUSY` for the renderer.
 - `session/rename({ id, title }) -> { ok: boolean }` trims the title and
   accepts 1–80 Unicode code points. Blank or overlong titles are rejected as
   `INVALID_PARAMS`; a successful rename changes only session metadata and does
@@ -1310,7 +1328,10 @@ authorization code. `accountLabel` is a display string.
 - `project/cloneCheckout({ url, parentPath })`: `git clone` a public remote
   into an explicit parent folder and return `{ path, name }` without changing
   the active workspace; the Create project dialog uses it before it creates the
-  logical project group
+  logical project group. If the clone times out, it waits for confirmed process
+  closure before removing its newly created, incomplete destination and reporting
+  `TIMEOUT`. If closure cannot be confirmed, it leaves the destination in place;
+  an existing destination is never removed.
 - `project/openFolder(path)`: open a known project directory in the system file
   manager
 - `project/get()`: current workspace
@@ -1644,6 +1665,7 @@ type McpOAuthLoginEvent = {
 
 User-owned subagents are global-only Markdown documents under
 `~/.agents/subagents/<id>.md`. There is no project-level subagent directory.
+Readers ignore a UTF-8 byte order mark at the start of these documents.
 Enablement is stored in `<data>/agent-capabilities/subagents.json` and is never
 written into the Markdown file.
 
@@ -2273,6 +2295,10 @@ may carry `source: "desktop" | "pi-native"`, capability flags, and a stable
 compatibility. `session/get`, `session/open`, `session/fork`, `agent/prompt`,
 `agent/stop`, and `agent/abort` route opaque `native-pi:` ids to the Node
 sidecar. Native file paths never enter renderer payloads.
+
+On renderer reload, a native summary with `capabilities.canStop: true`
+restores the running state. Stop remains available while a saved draft is
+present. A terminal event received during bootstrap takes precedence.
 
 Native rename/delete/move/revision/configuration/scratch/Plan/Goal/queue/
 collaboration operations return an explicit unsupported/invalid-argument error.

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,10 @@ try {
     ),
   );
   await writeFile(join(temp, "native notes.txt"), "native file bytes");
+  const submissionDir = join(temp, "scratch", "submission-fixture", "pasted");
+  await mkdir(submissionDir, { recursive: true });
+  const submissionImage = join(submissionDir, "image.png");
+  await copyFile(join(temp, "native-image.png"), submissionImage);
   await writeFile(join(temp, "tokens.css"), (await readFile(join(root, "apps/desktop/src/styles/tokens.css"), "utf8")).replace(/@theme(?: inline)?/g, ":root"));
   await writeFile(
     join(temp, "composer.css"),
@@ -106,10 +110,13 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, webPreferences: {
     preload: ${JSON.stringify(join(root, "apps/desktop/out/preload/index.cjs"))},
     sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+    offscreen: true,
   } });
   window.webContents.on("console-message", (event) => console.error(event.message));
   try {
     await window.loadFile(path.join(__dirname, "index.html"));
+    await window.webContents.executeJavaScript(${JSON.stringify("globalThis.composerSubmissionProbe(" + JSON.stringify(submissionImage) + ")")});
+    console.log("COMPOSER_SUBMISSION_PROBE passed (including /compact)");
     window.webContents.debugger.attach("1.3");
     const { root } = await window.webContents.debugger.sendCommand("DOM.getDocument");
     const { nodeId } = await window.webContents.debugger.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: "#native-files" });
@@ -118,10 +125,17 @@ app.whenReady().then(async () => {
       if (!event.message.startsWith("PI_PREVIEW_KEY:")) return;
       const key = event.message.slice("PI_PREVIEW_KEY:".length);
       assert(["Escape", "Tab"].includes(key));
-      window.webContents.sendInputEvent({ type: "keyDown", keyCode: key });
-      window.webContents.sendInputEvent({ type: "keyUp", keyCode: key });
+      try {
+        const input = { key, code: key, windowsVirtualKeyCode: key === "Tab" ? 9 : 27 };
+        // CDP drives native keyboard behavior even when this test window is hidden.
+        await window.webContents.debugger.sendCommand("Input.dispatchKeyEvent", { type: "rawKeyDown", ...input });
+        await window.webContents.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...input });
+        await window.webContents.executeJavaScript("globalThis.composerPreviewKeyDone()");
+      } catch (error) {
+        await window.webContents.executeJavaScript("globalThis.composerPreviewKeyDone(" + JSON.stringify(String(error)) + ")");
+      }
     });
-    await window.webContents.executeJavaScript('globalThis.composerPreviewPressKey = key => new Promise(resolve => { document.addEventListener("keyup", () => requestAnimationFrame(resolve), { once: true }); console.log("PI_PREVIEW_KEY:" + key); }); void 0');
+    await window.webContents.executeJavaScript('globalThis.composerPreviewPressKey = key => new Promise((resolve, reject) => { globalThis.composerPreviewKeyDone = error => error ? reject(new Error(error)) : resolve(); console.log("PI_PREVIEW_KEY:" + key); }); void 0');
     if (process.env.PI_COMPOSER_PREVIEW_SCREENSHOT) {
       window.webContents.on("console-message", async (event) => {
         if (event.message !== "PI_PREVIEW_CAPTURE") return;
@@ -158,7 +172,7 @@ app.whenReady().then(async () => {
       "image-only and native-file pastes must keep writing image bytes: " + JSON.stringify(mimeSets),
     );
     assert(history.some(text => text.includes("Word paragraph")), "short text missing from clipboard history");
-    console.log("COMPOSER_PASTE_PROBE " + JSON.stringify({ ...result, scratchBytesVerified: true }));
+    console.log("COMPOSER_PASTE_PROBE " + JSON.stringify({ ...result, fullComposerSubmissionAndOverflow: true, scratchBytesVerified: true }));
     app.quit();
   } catch (error) {
     console.error("COMPOSER_PASTE_PROBE " + JSON.stringify({ ok: false, error: String(error), stack: error?.stack, savedCount: saved.length }));
@@ -196,6 +210,8 @@ app.whenReady().then(async () => {
     `renderer returned no result (exit=${code}): ${output.slice(-3000)}`,
   );
   const result = JSON.parse(line.slice("COMPOSER_PASTE_PROBE ".length));
+  const submission = output.split(/\r?\n/).find((line) => line.startsWith("COMPOSER_SUBMISSION_PROBE "));
+  if (submission) console.log(submission);
   console.log("COMPOSER_PASTE_PROBE " + JSON.stringify(result));
   assert.equal(code, 0, output.slice(-4000));
   assert.equal(result.ok, true);

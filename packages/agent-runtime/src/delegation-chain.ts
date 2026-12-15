@@ -146,6 +146,29 @@ export class DelegationChainRegistry {
     });
   }
 
+  markArchivedReadsPending(toolCallIds: ReadonlySet<string>): void {
+    for (const [id, chain] of this.chains) {
+      if (chain.toolCallIds.some((callId) => toolCallIds.has(callId))) {
+        this.chains.set(id, { ...chain, archivedReadsPending: true });
+      }
+    }
+  }
+
+  restoreReadBudget(
+    delegateSessionId: string,
+    files: string[],
+    lineCount: number,
+  ): void {
+    const chain = this.chains.get(delegateSessionId);
+    if (!chain) return;
+    this.chains.set(delegateSessionId, {
+      ...chain,
+      readFiles: files,
+      readLineCount: lineCount,
+      archivedReadsPending: false,
+    });
+  }
+
   /** Record the binding the running delegate switched to (fallback models). */
   retarget(
     delegateSessionId: string,

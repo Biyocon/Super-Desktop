@@ -253,14 +253,17 @@ type AgentAbortRequest = {
 ```
 
 中止请求和响应不携带 Composer 草稿或文件参考数据。
-如果渲染器智能停止撤消未应答的用户回合，则恢复来自
-渲染器的 session/turn-scoped 预序列化快照；现有的
-转录重写会删除发送的行而不更改协议版本。该重写从完整持久转录（不带窗口的
-`session.get`）与实时行的合并结果计算，绝不使用渲染器分页且显示截断的窗口，并在
-该合并结果上重新判定：在中止与读取之间落盘的回复行会把撤销变成落定（D299）。
-发现回复已开始的停止只在渲染器内存中落定（流式助手 → `aborted`，运行中工具 →
-错误），不做任何转录重写；持久副本是运行时自己的中止最终行，若它始终未到，则是
-主机提升的进行中检查点。
+重新加载渲染器时，带有 `capabilities.canStop: true` 的原生 Pi 会话恢复运行状态。
+即使存在已保存的草稿，也可以停止。启动期间收到的终止事件优先于会话快照。
+本地停止返回此前活动回合的 `turnId`。智能停止使用提示和回合标识调用
+`sessionRetractPendingPrompt`。宿主检查持久回合、回复及检查点；确认撤回后，渲染器才
+恢复原始草稿。若回复已经开始，运行时的中止最终行或提升后的检查点仍是持久副本。
+原生 Pi 和远程会话使用各自的停止入口。
+
+本地消息删除与修订切换分别通过 `sessionDeleteMessage` 和 `sessionActivateRevision`
+传递稳定标识。修订切换使用持久前缀并只请求确认结果。修改成功后渲染器分页读取历史。
+主进程串行处理写入和回合启动，先保存检查点并排空待发送消息，写入期间暂缓 sidecar
+事件。写入成功后丢弃此前回合的延迟事件，失败或未修改则按顺序释放已暂缓的事件。
 
 ### 5.4 compact（协议 v10）
 
@@ -615,6 +618,13 @@ type AgentEvent =
 压实保留在活性剂运行内。没有预先计算的阶段
 区分（D203）。
 
+手动压缩在检查活动轮次、读取设置与会话、解析运行配置期间持有会话操作锁。
+首次压缩尚未结束时，第二次压缩会被拒绝。Main 在释放操作锁并调用 sidecar
+之前标记该会话正在压缩；在 sidecar 调用期间取得锁的提示返回 `AGENT_BUSY`。
+只有持有标记的压缩在 sidecar 调用结束后清除标记。若 RPC 超时，标记会保留到
+后续 sidecar 状态读取确认会话空闲；状态读取失败时仍保留标记。压缩进行期间，
+Stop 仍可到达 sidecar。
+
 只要安装了检查点，`compaction_end.mark` 就会出现。它是
 渲染器对该压缩的整体视图：`id`，`throughMessageId` 锚定
 转录本行位于 `generation` 之后（此会话有多少个检查点
@@ -856,7 +866,10 @@ ID、或会话无法解析出默认目标时，得到 `supportsReasoning: false`
 - `session/create`
 - `session/fork({ sessionId, title?, throughMessageId? }) -> { session: SessionDetail }`
 - `session/get`
-- `session/delete`
+- `session/delete` 先取得会话操作锁，再检查是否有正在运行的轮次或手动压缩。
+  忙碌的会话返回 `AGENT_BUSY`，不会删除转录本、附属数据或运行时状态；
+  成功删除时，该锁一直持有到宿主删除和 sidecar 清理完成。远程 RACP
+  `session/delete` 返回的 `CONFLICT` 同样会转换为渲染器的 `AGENT_BUSY`。
 - `session/rename`
 - `session/importScan`
 - `session/importRun(candidates) -> { imported, skipped, failed }`
@@ -1063,7 +1076,7 @@ StrictMode 会在挂载时把 effect 跑两遍，第二次尝试会再开一个�
 
 - `project/open()`：系统目录选择器
 - `project/clone({ url })`：选择父目录，将 URL `git clone` 进去，并返回克隆后的工作区（由渲染器激活）
-- `project/cloneCheckout({ url, parentPath })`：将公共远程 `git clone` 到显式指定的父目录，返回 `{ path, name }`，不更改当前工作空间；新建项目对话框先用它克隆，再创建逻辑项目组
+- `project/cloneCheckout({ url, parentPath })`：将公共远程 `git clone` 到显式指定的父目录，返回 `{ path, name }`，不更改当前工作空间；新建项目对话框先用它克隆，再创建逻辑项目组。克隆超时时，仅在确认进程关闭后清理本次新建的不完整目标目录，然后报告 `TIMEOUT`。若无法确认进程关闭，则保留目标目录；已有目标目录绝不删除。
 - `project/openFolder(path)`：打开系统文件中已知的项目目录
 - `project/get()`：当前工作空间
 - `project/list()`：持久的项目记录，包括导入创建的条目
@@ -1292,6 +1305,7 @@ type McpOAuthLoginEvent = {
 ## 12c. 子代理 API (D202)
 
 用户拥有的子代理仅是全局 Markdown 文档：`~/.agents/subagents/<id>.md`。
+读取时忽略文档开头的 UTF-8 字节顺序标记。
 没有项目级子代理目录。启用状态写在
 `<data>/agent-capabilities/subagents.json`，绝不写入 Markdown 文件。
 

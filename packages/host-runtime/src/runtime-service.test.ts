@@ -13,12 +13,14 @@ class FakeHost implements RuntimeHostLink {
   private turnCounter = 0;
   messages = new Map<string, UiMessage[]>();
   failAppend = false;
+  settingsGate: Promise<void> | null = null;
   session: Record<string, unknown> = { id: "s1", mode: "agent", permissionMode: "ask", providerId: "p1", modelId: "m1" };
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     this.calls.push({ method, params });
     switch (method) {
       case "settings.get":
+        if (this.settingsGate) await this.settingsGate;
         return {} as T;
       case "session.get":
         return { session: { ...this.session, id: params.id, messages: this.messages.get(String(params.id)) ?? [] } } as T;
@@ -63,8 +65,10 @@ class FakeSidecar implements RuntimeSidecarLink {
   roots = new Map<string, string | undefined>();
   rejectPrompt = false;
   running = false;
+  statusUnavailable = false;
   /** Error `agent.compact` answers with; `null` accepts the compaction. */
   compactError: Error | null = null;
+  compactGate: Promise<void> | null = null;
   /** Runs inside a failing `agent.compact`, e.g. to persist a checkpoint. */
   beforeCompact: (() => void) | null = null;
 
@@ -80,6 +84,7 @@ class FakeSidecar implements RuntimeSidecarLink {
       case "agent.steer":
         return { accepted: true, turnId: params.expectedTurnId } as T;
       case "agent.compact":
+        if (this.compactGate) await this.compactGate;
         this.beforeCompact?.();
         if (this.compactError) throw this.compactError;
         return { accepted: true } as T;
@@ -88,6 +93,7 @@ class FakeSidecar implements RuntimeSidecarLink {
       case "agent.stop":
         return { requested: this.running } as T;
       case "agent.getStatus":
+        if (this.statusUnavailable) throw new Error("sidecar status unavailable");
         return { status: { sessionId: params.sessionId, isRunning: this.running, pendingToolConfirmations: 0 } } as T;
       case "asktool.resolve":
         return { ok: true } as T;
@@ -178,6 +184,23 @@ describe("RuntimeService manual compaction against a lost reply (#795)", () => {
     expect(host.calls.filter((call) => call.method === "session.get")).toHaveLength(2);
   });
 
+  it("retains the busy mark after a timeout until the sidecar reports idle", async () => {
+    const { sidecar, service } = build();
+    sidecar.running = true;
+    sidecar.compactError = timeout();
+    await expect(service.compact("s1")).rejects.toThrow("sidecar RPC timeout: agent.compact");
+    expect(service.isBusy("s1")).toBe(true);
+    sidecar.statusUnavailable = true;
+    await service.refreshTimedOutCompaction("s1");
+    expect(service.isBusy("s1")).toBe(true);
+    sidecar.statusUnavailable = false;
+    await service.refreshTimedOutCompaction("s1");
+    expect(service.isBusy("s1")).toBe(true);
+    sidecar.running = false;
+    await service.refreshTimedOutCompaction("s1");
+    expect(service.isBusy("s1")).toBe(false);
+  });
+
   it("does not reconcile a sidecar verdict with a checkpoint from another attempt", async () => {
     const { host, sidecar, service } = build();
     host.session = { ...host.session, compaction: record("c-old") };
@@ -197,6 +220,48 @@ describe("RuntimeService manual compaction against a lost reply (#795)", () => {
     const { host, service } = build();
     await expect(service.compact("s1")).resolves.toEqual({ accepted: true });
     expect(host.calls.filter((call) => call.method === "session.get")).toHaveLength(1);
+  });
+
+  it("keeps remote compaction busy, refuses duplicate compaction and prompts, but lets Stop through", async () => {
+    const { host, sidecar, service } = build();
+    let releaseCompact: (() => void) | undefined;
+    sidecar.compactGate = new Promise<void>((resolve) => { releaseCompact = resolve; });
+    const compacting = service.compact("s1");
+    await settle();
+    try {
+      expect(sidecar.calls.some((call) => call.method === "agent.compact")).toBe(true);
+      expect(service.isBusy("s1")).toBe(true);
+      await expect(service.compact("s1")).rejects.toMatchObject({ errorCode: "AGENT_BUSY" });
+      await expect(service.prompt({ sessionId: "s1", content: "hello", effectivePermissionMode: "ask", principal: owner })).rejects.toMatchObject({ errorCode: "AGENT_BUSY" });
+      expect(host.calls.some((call) => call.method === "session.beginTurn")).toBe(false);
+      await service.abort("s1");
+      expect(sidecar.calls.some((call) => call.method === "agent.abort")).toBe(true);
+    } finally {
+      releaseCompact?.();
+      await compacting;
+    }
+    expect(service.isBusy("s1")).toBe(false);
+  });
+
+  it("refuses a prompt queued during remote compaction setup", async () => {
+    const { host, sidecar, service } = build();
+    let releaseSettings: (() => void) | undefined;
+    let releaseCompact: (() => void) | undefined;
+    host.settingsGate = new Promise<void>((resolve) => { releaseSettings = resolve; });
+    sidecar.compactGate = new Promise<void>((resolve) => { releaseCompact = resolve; });
+    const compacting = service.compact("s1");
+    await settle();
+    const submitted = service.prompt({ sessionId: "s1", content: "hello", effectivePermissionMode: "ask", principal: owner });
+    await settle();
+    expect(host.calls.some((call) => call.method === "session.beginTurn")).toBe(false);
+    releaseSettings?.();
+    try {
+      await expect(submitted).rejects.toMatchObject({ errorCode: "AGENT_BUSY" });
+      expect(service.isBusy("s1")).toBe(true);
+    } finally {
+      releaseCompact?.();
+      await compacting;
+    }
   });
 });
 

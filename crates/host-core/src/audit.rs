@@ -65,6 +65,11 @@ fn redact_value_internal(value: Value, depth: usize) -> Value {
                     || key_l.contains("authorization")
                     || key_l.contains("token")
                     || key_l.contains("password")
+                    || key_l.contains("cookie")
+                    || key_l.contains("credential")
+                    || key_l.contains("private_key")
+                    || key_l.contains("privatekey")
+                    || key_l.contains("private-key")
                 {
                     out.insert(k, Value::String("***REDACTED***".into()));
                 } else if is_path_key(&key_l) {
@@ -232,7 +237,7 @@ fn regex(pattern: &str, name: &str) -> &'static Regex {
 
 #[cfg(test)]
 mod tests {
-    use super::redact_value;
+    use super::{append, redact_value, Database, Value};
     use serde_json::json;
 
     #[test]
@@ -247,6 +252,38 @@ mod tests {
         assert!(!detail.contains("access_token=secret-value"));
         assert!(!detail.contains("sk-proj-abcdefghijklmnopqrstuvwxyz"));
         assert_eq!(value["apiKey"], "***REDACTED***");
+    }
+
+    #[test]
+    fn redacts_credential_fields_before_persisting_audit_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("audit.sqlite")).unwrap();
+        let payload = json!({
+            "sessionId": "keep-me",
+            "details": [{
+                "Cookie": "fixture",
+                "credentials": {"user": "fixture"},
+                "privateKey": "fixture",
+                "private_key": "fixture",
+                "private-key": "fixture",
+            }]
+        });
+        append(&db, "fixture", None, payload).unwrap();
+        let stored: String = db
+            .conn()
+            .query_row("SELECT payload_json FROM audit_log", [], |row| row.get(0))
+            .unwrap();
+        let value: Value = serde_json::from_str(&stored).unwrap();
+        for key in [
+            "Cookie",
+            "credentials",
+            "privateKey",
+            "private_key",
+            "private-key",
+        ] {
+            assert_eq!(value["details"][0][key], "***REDACTED***", "{key}");
+        }
+        assert_eq!(value["sessionId"], "keep-me");
     }
 
     #[test]

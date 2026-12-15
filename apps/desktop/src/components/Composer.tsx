@@ -625,6 +625,7 @@ export function Composer({
             undoPromptEnhancement={undoPromptEnhancement}
             runActive={runActive}
             hasDraftContent={hasDraftContent}
+            steeringBlocked={nativeSession}
             abort={abort}
             submit={submit}
             voicePhase={voice.state.phase}

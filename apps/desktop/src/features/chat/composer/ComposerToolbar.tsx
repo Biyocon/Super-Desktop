@@ -59,6 +59,7 @@ export type ComposerToolbarProps = {
   enhancePrompt: () => Promise<void>;
   undoPromptEnhancement: () => void;
   runActive: boolean;
+  steeringBlocked: boolean;
   hasDraftContent: boolean;
   abort: AppState["abort"];
   submit: () => Promise<void>;
@@ -97,6 +98,7 @@ export function ComposerToolbar({
   enhancePrompt,
   undoPromptEnhancement,
   runActive,
+  steeringBlocked,
   hasDraftContent,
   abort,
   submit,
@@ -237,7 +239,7 @@ export function ComposerToolbar({
             <IconUndo2 size={15} aria-hidden="true" />
           </TooltipButton>
         ) : null}
-        {runActive && !hasDraftContent ? (
+        {runActive && (steeringBlocked || !hasDraftContent) ? (
           <TooltipButton
             type="button"
             className="stop-btn"

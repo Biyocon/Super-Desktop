@@ -469,6 +469,10 @@ visually distinct from list content.
   transcript prefetch. Selection reuses an in-flight or recent cached result,
   revalidates it in the background, and never waits for an older superseded
   session read before starting the latest read.
+- A bounded or full transcript read cannot replace a newer idle edit or
+  streaming snapshot in the session cache. Selection keeps an idle edit made
+  during workspace alignment or the read, including its history window. A
+  running session still merges its live tail; the reader receives its response.
 - On Windows/Linux, click the PI-Desktop brand to return the main pane to the
   chat home while preserving the active conversation and workspace; macOS
   intentionally omits this brand control from the sidebar header
@@ -706,9 +710,10 @@ controls.
 | Project reorder | press-and-move on the title (8px), or ArrowUp/ArrowDown on that title, writes contiguous normalized-path order to sidebar preferences; accent insertion line; no visible grip |
 | Project archive | omitted from default view; restorable from archived view |
 | Project close | removes retained tab only; durable project/sessions remain |
-| Project delete | row-menu danger action behind a second confirmation that names the project and the number of its sessions; refused with a message while any of those sessions is running; removes the durable project row, those sessions, their transcripts, and its project memory; never deletes the folder on disk; a path owned by a multi-folder project group is refused with a message, and a path the host no longer knows is still removed from the list |
+| Project delete | row-menu danger action behind a second confirmation that names the project and the number of its sessions; refused with a message while any of those sessions is running or a manual compaction is active; removes the durable project row, those sessions, their transcripts, and its project memory; never deletes the folder on disk; a path owned by a multi-folder project group is refused with a message, and a path the host no longer knows is still removed from the list |
 | Project memory | row-menu editor reads and saves a compact list of titled or untitled memory cards for the exact project path; cards can be added, edited, and removed, the context is available in later chats, and it is never a higher-priority instruction |
 | Session list | exact-path matches only; no basename grouping |
+| Session delete | a running session cannot be deleted from its row menu or batch selection; show a localized warning and leave its transcript and selection intact. While deletion is pending, show localized progress in its row and disable the row menu. If a turn starts after the UI check, the main-process refusal has the same outcome. Only successfully deleted sessions trigger fallback navigation; a refused row regains its title and menu. |
 | Active group | exactly one group reflects the selected host workspace |
 | Task state | In-progress, selected, completed, and failed indicators update by session without replacing the visible transcript; precedence is in-progress, selected, then terminal outcome |
 
@@ -3114,6 +3119,8 @@ Anatomy:
   (localized in zh-CN), and groups appear in order — prompt templates (name +
   `argument-hint` ghost text + description, project source before
   user-global), app commands (builtin slash aliases), plugin commands.
+  A UTF-8 byte order mark at the start of a template file is ignored when
+  reading its metadata and prompt body.
   The core aliases remain `/new`, `/compact`, `/agent-mode`, `/plan-mode`, and
   `/goal-mode`; matched characters highlight in accent.
 - A whitespace-delimited `/` later in the draft offers active Skills only.
@@ -3218,8 +3225,9 @@ Anatomy:
   outside the image, and release/cancel ends it without dismissing the modal.
   A visible portion remains in bounds. Fit reset and switching images recenter
   the image; switching images also resets zoom. Escape,
-  the close button, or a blank-area click dismisses it and restores the prior
-  input focus/caret. Focus remains inside the modal, and native plugin surfaces
+  the close button, or a blank-area click dismisses it. Focus returns to the
+  attachment button after keyboard activation, or to the input and its caret
+  when the input previously had focus. Focus remains inside the modal, and native plugin surfaces
   are hidden while it is open. The remove button never opens or submits.
   Thumbnails and previews use the bounded, contained `fs/readImageDataUrl`
   bridge, including allowed scratch files when no project is open. Missing,

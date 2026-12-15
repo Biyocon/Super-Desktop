@@ -37,6 +37,10 @@ const STREAM_TERMINATION_PATTERN =
  * by the Google Generative AI adapter" (issue #1072). */
 const UNSUPPORTED_ADAPTER_OPTION_PATTERN = /is not supported by the .{0,60}adapter/i;
 
+/** Volcengine overdue balances cannot recover through provider backoff. */
+const OVERDUE_BALANCE_PATTERN =
+  /\bAccountOverdueError\b|\boverdue\s+balance\b/i;
+
 function redactSensitiveErrorText(message: string): string {
   return message
     .replace(
@@ -452,6 +456,10 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
   // produces the identical failure. Probed before the status table so a status
   // some layer attached to the same message cannot re-arm the retry budget.
   if (UNSUPPORTED_ADAPTER_OPTION_PATTERN.test(rawMessage)) {
+    return result("PROVIDER_ERROR", false);
+  }
+
+  if (providerCode === "AccountOverdueError" || OVERDUE_BALANCE_PATTERN.test(rawMessage)) {
     return result("PROVIDER_ERROR", false);
   }
 

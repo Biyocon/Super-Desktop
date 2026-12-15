@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./binary-storage": {
+      "types": "./dist/binary-storage.d.ts",
+      "import": "./dist/binary-storage.js"
     }
   },
   "scripts": {

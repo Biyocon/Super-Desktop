@@ -1,5 +1,11 @@
 # 04. E2E Test Plan
 
+### E2E-USAGE-explicit-zero-cache
+
+- **Steps**: Convert Pi usage with zero cache reads or writes, replay it through the adapter, and repeat with missing, negative, and non-finite counters.
+- **Expected**: A supplied zero remains distinguishable from an unavailable counter; replay keeps the same known values.
+- **Status**: Unit-covered (`packages/agent-runtime/src/agent-messages.test.ts`); live provider acceptance outstanding.
+
 ## Super-Desktop internal Windows candidate qualification
 
 `WIN-SUPER-001`: run `node scripts/e2e-windows-package.mjs` against the final
@@ -1448,6 +1454,16 @@ identify the platform validation still needed.
 - **Milestone**: M2
 - **Status**: Source-level regression covered; full visual scenario Draft
 
+#### E2E-TRANSCRIPT-stale-read-edit-race
+
+- **Preconditions**: An isolated session fixture with a delayed bounded detail read, an idle edit, a second project requiring workspace alignment, and a running session with a live tail.
+- **Steps**: Hold the detail read, change the idle transcript and history window during the read or alignment, then release the stale response. Repeat from an empty cache, with an unchanged cache, and with a full-history read while a newer streaming snapshot arrives.
+- **Expected**: The edit and its window remain visible and cached; unchanged reads hydrate normally; running sessions retain their live tail. The full-history caller receives its response without replacing the newer cache.
+- **Specs linked**: `04-ux/08-component-spec.md`
+- **Acceptance**: C (switch sessions), data safety
+- **Milestone**: M2
+- **Status**: Unit-covered (`session-select-stale-read.test.mjs`, `session-window-cache-race.test.mjs`, `full-transcript-refresh-race.test.mjs`); controlled production-renderer Electron fixture passes (`pnpm test:e2e:session-window-cache-race`). Full workspace UI journey remains outstanding.
+
 #### E2E-207: Open large and long sessions through bounded transcript windows
 
 - **Preconditions**: A session contains a message with at least 50 MB of text
@@ -1554,17 +1570,19 @@ identify the platform validation still needed.
 #### E2E-011c-1: Preserve newer drafts after command completion
 
 - **Preconditions**: Sessions A and B exist; the `/compact` API response can be held pending.
-- **Steps**: In A, submit `/compact` and hold its response. Replace the command
-  text with a new draft, then release the response. Repeat with an image added
+- **Steps**: In A, submit `/compact` and hold its response. Confirm the
+  submitted command clears before the response arrives. Write a new draft,
+  then release the response. Repeat with an image added
   to the unchanged command text, and with navigation to B before completion.
   For the `reentered` variant, while compact is pending replace the editor text
   with temporary text and dispatch `input`, then type the exact `/compact`
   again and dispatch `input` before releasing the response. Finally run the
   command without editing its draft.
-- **Expected**: Completion preserves newer text and image attachments in A;
+- **Expected**: The submitted command clears while compaction is pending.
+  Completion preserves newer text and image attachments in A;
   B's draft is untouched, and returning to A restores its newer draft. The
   `reentered` case still displays `/compact` after success even though its final
-  text equals the submitted value. An unchanged submitted command draft clears.
+  text equals the submitted value. An unchanged submitted command draft remains clear.
 - **Coverage**: `scripts/e2e/composer-submission.tsx`, executed by
   `pnpm test:e2e:composer-paste`; real desktop recording uses isolated data and
   a local model with a controlled response delay.
@@ -2363,6 +2381,7 @@ identify the platform validation still needed.
 - **Preconditions**: Session exists.
 - **Steps**: 1) Delete a session. 2) Observe session list.
 - **Expected**: Session removed from list; data gone.
+- **Large scratch case**: Create a session with a large scratch tree, confirm deletion, observe the localized pending row and unavailable row menu, then confirm the row disappears promptly while scratch cleanup completes in the background. Restart during cleanup and confirm the startup sweep removes the detached directory. If deletion is refused, the row title and menu recover.
 - **Specs linked**: `03-runtime/04-data-storage.md`
 - **Acceptance**: F (delete session)
 - **Milestone**: M2
@@ -2667,6 +2686,14 @@ identify the platform validation still needed.
 - **Acceptance**: G (load local plugin)
 - **Milestone**: M4
 - **Status**: Automated (protocol smoke: plugins.loadDev)
+
+#### E2E-PLUGIN-id-cannot-collide: Plugins with look-alike ids never share storage
+
+- **Preconditions**: Real host-core binary on a scratch data directory.
+- **Steps**: Install `e2e.foo_bar` and write data. Try install and development load with invalid characters, letter-case variants, trailing dots, and Windows device names. Rewrite the first registry row and manifest as a legacy `e2e.foo!bar`, restart the host, then try the valid alias `e2e.foo_bar` again.
+- **Expected**: Every conflicting or invalid id fails with `PLUGIN_INVALID`. The original files, data, and registry remain unchanged; a valid same-id reinstall remains possible.
+- **Specs linked**: `07-plugins/02-plugin-manifest-schema.md` §7
+- **Status**: Automated (`pnpm test:e2e:plugin-id-collision`, `scripts/e2e-plugin-id-collision.mjs`); unit coverage in `crates/host-core/src/plugins/manifest.rs` and `packages/plugin-sdk/src/index.test.ts`
 
 #### E2E-022A: Create a plugin from a template
 
@@ -7270,7 +7297,8 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 - **Status**: Unit-covered (`composer-paste-files.test.mjs`,
   `composer-clipboard.test.mjs`, `composer-native-deletion.test.mjs`); `pnpm test:e2e:composer-paste` mounts the real
   ComposerInput, draft/paste hooks, file viewer, production CSS and sandboxed
-  preload. It dispatches Chromium ClipboardEvents with synthetic mixed data
+  preload. It runs the full Composer submission scenarios, including `/compact`,
+  before the paste and image-preview scenarios. It dispatches Chromium ClipboardEvents with synthetic mixed data
   and native File objects, exercises the real scratch writer and contained
   file reader, compares saved bytes and decodes the preview image. Requires
   a desktop build, installed Electron and a graphical session (Xvfb on Linux).
@@ -9391,7 +9419,19 @@ This test plan spec is accepted when:
   pins both menus reaching the dialog with the project's live running session
   ids, the dialog's running-session line and stop-and-delete label, the abort
   loop running before `deleteProject`, the `CONFLICT` fallback, and the new
-  copy in every shipped catalog; the end-to-end journey remains Draft
+  copy in every shipped catalog. `apps/desktop/test/manual-compaction-project-remove.test.mjs`
+  covers the process-wide compaction guard around the project cascade, including
+  a lost compaction reply; the end-to-end journey remains Draft
+
+### E2E-SESSION-delete-running-turn
+
+- **Preconditions**: One streaming session, one idle session, and both rows in the sidebar.
+- **Steps**: Confirm deletion of the streaming session, then select both rows and request batch deletion. Repeat while a prompt is registering its turn between the sidebar check and main-process deletion.
+- **Expected**: The running session and its transcript remain. Its row and active selection remain available, and a localized warning appears. The idle session may be deleted; fallback navigation occurs only if the active session was actually deleted. A queued prompt and delete cannot pass each other under the session operation lock.
+- **Additional case**: A delete queued during manual compaction setup waits for the session operation, then returns `AGENT_BUSY` after the compaction mark appears. After a transport timeout, deletion and prompts remain blocked until a sidecar status read reports idle. The host cascade does not run while the sidecar may still write the session.
+- **Specs linked**: `03-runtime/01-ipc-protocol.md` §Sessions, `04-ux/08-component-spec.md` §3.9.
+- **Acceptance criterion**: F (persistence), Quality.
+- **Status**: Partially automated — `apps/desktop/test/session-delete-running-guard.test.mjs` runs the production IPC handler against concurrent turn and delete operations; `rpc::tests::session_delete_refuses_running_turn_and_preserves_transcript` exercises the host RPC and durable transcript; `packages/host-runtime/src/runtime-service.test.ts` and `apps/pi-host/src/host-operations.test.ts` check remote compaction admission, busy status, and deletion; `apps/pi-host/src/remote-session-delete-ws.test.ts` checks refusal and later success across a real loopback RACP-WS connection with in-memory host and sidecar; `apps/desktop/test/remote-backend.test.mjs` checks the remote Desktop error mapping; `pnpm test:e2e:session-delete-running` exercises the production store and Sidebar component in isolated Electron, including row refusal, a raced host refusal, mixed batch deletion, and the localized warning. `pnpm test:e2e:remote-host` covers idle deletion with real pi-host, sidecar, and host-core processes. Running-turn refusal with these processes and the packaged app remain Draft.
 
 ### E2E-SESSION-two-click-delete-arms-first
 
@@ -11305,6 +11345,17 @@ This test plan spec is accepted when:
 E2E-165b, E2E-165c, and E2E-165d (A2A push, cross-session A2A, parent A2A)
 are withdrawn with ADR 0165.
 
+### E2E-SUBAGENT-archived-history
+
+- **Steps**: Store a 34-row delegate history and an unrelated child row.
+  Restart host-core and resume the delegate. Attempt a second resume whose
+  archived Read output exceeds the existing budget.
+- **Expected**: The parent receives the Task result. The selected delegate
+  resumes with its saved rows across two pages, excluding sibling history.
+  The over-budget resume stops before a provider request for the delegate.
+- **Command**: `pnpm test:e2e:subagent-models` with the real Host and sidecar
+  and a loopback provider.
+
 #### E2E-166: Subagent model selection
 
 - **Preconditions**: Agent mode; at least one provider has two configured model
@@ -12569,18 +12620,18 @@ are withdrawn with ADR 0165.
 #### E2E-234: Workspace security denylist and ignore layers
 
 - **Preconditions**: A project containing `.env`, `.env.example`,
-  `server.pem`, `keys/id_rsa`, `notes.txt`, `node_modules/pkg/index.js`,
+  `server.pem`, `.npmrc`, `keys/id_rsa`, `notes.txt`, `node_modules/pkg/index.js`,
   `generated/out.txt`, `debug.log`, and a root `.pi-desktopignore` with
   `generated/`. Every file contains the word `needle`. The session is Agent
   in `auto` permission mode.
-- **Steps**: 1) Ask for `Read` of `.env`, then of `.env.example`. 2) Ask for
+- **Steps**: 1) Ask for `Read` of `.env` and `.npmrc`, then of `.env.example`. 2) Ask for
   `Write` to `keys/id_rsa`. 3) Run an unscoped `Grep` and `Glob` for `needle`.
   4) Run `Grep` with `path: node_modules/pkg` and with `path: generated`.
   5) Repeat step 1 with a system `rg` installed and with
   `PI_DESKTOP_DISABLE_RG=1`.
 - **Expected**: Steps 1 and 2 fail with `WORKSPACE_PATH_DENIED`, the
   `.env.example` read succeeds, and no `keys/id_rsa` file is created. The
-  unscoped search lists `notes.txt` and `.env.example` only: `.env`,
+  unscoped search lists `notes.txt` and `.env.example` only: `.env`, `.npmrc`,
   `server.pem`, `node_modules`, `generated`, and `debug.log` are absent. The
   explicit-path searches return one hit each. The in-process walker and the
   `rg` fast path produce the same file set.
@@ -12764,6 +12815,86 @@ are withdrawn with ADR 0165.
   queue/outbox UI or a live provider. Candidate/base SHAs and results belong in
   the validation report; existing ledger coverage runs separately through
   `pnpm test:e2e:collaboration`.
+
+#### E2E-SESSION-context-restore
+
+- **Steps**: Reopen a 70-message conversation after a Host restart. Then recreate
+  the session runtime and append a checkpoint between two restore pages.
+  Repeat with missing and empty anchors, and with a checkpoint anchored on the
+  just-persisted prompt.
+- **Expected**: The model receives ordered history and one copy of the current
+  prompt. The sidecar skips the compacted prefix and retries a stale cursor
+  with the new summary and tail. A missing or unprojectable anchor restores
+  all parent messages. A checkpoint on the current prompt retains its summary
+  and the prompt appears once.
+- **Command**: `pnpm test:e2e:session-completion` against the real Host and sidecar
+  with a loopback provider.
+
+#### E2E-SESSION-outbox-tool-image-replay
+
+- **Steps**: Boot the built Electron app with a temporary profile containing
+  one legacy and one encoded image append in the pending-message file. Reopen
+  the resulting session against Host after Electron closes.
+- **Expected**: The startup drain empties the queue and restores both messages
+  in order, including their complete tool results and exact JSON text.
+  Process tests also interrupt queue and rejected-message file replacement and
+  verify that an interrupted transfer archives each rejected message once.
+- **Command**: `pnpm test:e2e:boot`.
+
+#### E2E-SESSION-Electron-history-actions
+
+- **Steps**: Open the seeded chat in the built desktop. Delete one user turn,
+  switch to the archived answer, then stop once before and once after a local
+  test model sends reply content. Quit Electron and reopen the same profile.
+- **Expected**: Deletion removes only the chosen turn. The archived answer
+  becomes visible. Stop restores the unanswered draft and preserves a started
+  reply as aborted. Host reports the same durable history after restart.
+- **Command**: `pnpm test:e2e:history-actions`.
+
+#### E2E-SESSION-large-history-mutations
+
+- **Steps**: Build a transcript with more than 64 MiB of unique screenshot
+  data using individual appends. Attempt a legacy full upload, then retract an
+  unanswered prompt, switch an archived revision by ID, and delete that turn.
+  Restart Host and read the surviving images by page.
+- **Expected**: The oversized upload is refused. The ID requests stay below
+  512 bytes, running-turn deletion is refused, and all retained image payloads
+  and original JSON mirror strings survive. Repeated deletion and retraction
+  are no-ops.
+- **Command**: `pnpm test:e2e:history-mutations`.
+
+#### E2E-SESSION-upstream-tool-images
+
+- **Steps**: Open an upstream image transcript after a Host restart. Request
+  its recent messages, a history page, and the model restore page.
+- **Expected**: All three reads return the complete tool result and exact
+  original JSON text. The persisted transcript stays byte-for-byte unchanged.
+  Also boot on a v19 database with a legacy transcript. Confirm the verified
+  v19 backup and the unchanged legacy bytes before the first append. After
+  the append, confirm the header upgrade and one copy of each image per row,
+  then read the exact image and text for both records through history paging.
+- **Command**: `pnpm test:e2e:session-completion`.
+
+#### E2E-SESSION-live-compaction
+
+- **Steps**: Open a long conversation, request manual compaction through the
+  sidecar using a loopback provider, and send a new prompt in the same runtime.
+- **Expected**: The next prompt uses the persisted summary, with the older
+  conversation intact in storage. Runtime tests verify that a failed write
+  releases no entries and that a confirmed delegate row replays in its
+  original position after an unconfirmed row.
+- **Command**: `pnpm test:e2e:session-completion`.
+
+#### E2E-SESSION-idle-runtime
+
+- **Steps**: Open another chat, pin the visible session, and run a test sweep
+  with no wait. Hold a live loopback response and run a second sweep. Send a
+  prompt to the released session.
+- **Expected**: The visible and running sessions stay resident. The released
+  session starts a different runtime and restores the current checkpoint
+  and recent messages.
+- **Command**: `pnpm test:e2e:session-completion`. Unit tests cover the
+  30-minute threshold, approval and extension pins, and concurrent disposal.
 
 #### E2E-SESSION-hover-card-model-and-links: Session hover cards expose readable model and creation navigation
 
@@ -13818,6 +13949,16 @@ plugin-form fixtures in an isolated temporary directory at runtime.
 - **Status**: Unit-covered (`apps/desktop/test/git-clone.test.mjs`)
 
 
+#### E2E-CLONE-timeout-cleans-only-owned-destination
+
+- **Preconditions**: An isolated parent directory and a clone fixture that can time out while Git or a helper still holds the destination open.
+- **Steps**: Start the clone, trigger its timeout, wait for the owned child tree to close, and retry the same name. Repeat with a destination that existed before the request and with a dangling symlink.
+- **Expected**: The timed-out request reports `TIMEOUT` and removes its own incomplete directory before the retry when process closure is confirmed. Unconfirmed closure leaves the directory in place. A pre-existing destination is preserved. A symlink is unlinked without recursing into its target. A cleanup failure is logged without deleting unrelated files.
+- **Specs linked**: `03-runtime/01-ipc-protocol.md` §9
+- **Acceptance**: D (workspace), data safety
+- **Milestone**: M5
+- **Status**: Unit-covered (`apps/desktop/test/git-clone.test.mjs`); native process lifecycle remains a platform validation.
+
 #### E2E-258: Create project dialog can start from a git repository
 
 - **Preconditions**: The Create project dialog opens from the Projects heading
@@ -14845,10 +14986,15 @@ plugin-form fixtures in an isolated temporary directory at runtime.
   escaped CR/LF; read it, restart the host, and read it again. Send a Unicode
   prompt through AgentSidecar; restore history through the parent host proxy;
   stream and persist a Unicode answer. Send an unknown method containing the
-  same characters, then a health request.
+  same characters, then a health request. Open a second Host with a test
+  response ceiling and request an oversized session restore alongside a small
+  one. Reopen the data directory with the regular transport and restore the
+  original message.
 - **Expected:** Text survives unchanged across persistence and all stdio
   directions. Requests settle without RPC timeouts; error replies and subsequent
-  requests remain usable. No migration of existing sessions is needed.
+  requests remain usable. An oversized response returns a scoped
+  `LIMIT_EXCEEDED` while the other session restores successfully in the same
+  Host. The oversized row still restores in full with the regular ceiling.
 - **Automation:** `pnpm test:e2e:rpc-unicode`; `packages/shared/src/ndjson.test.ts`
   additionally checks every UTF-8 split boundary, consecutive frames, CRLF, EOF and disposal.
 - **Specs:** 03-runtime/06-host-rpc-protocol §2.
@@ -15372,9 +15518,11 @@ renderer's durable transcript reads. No real model or provider is contacted.
 | `/compact` typed while `composer/commands` fails | The submission is refused with `chat.slashCommandSourceUnavailable`, the draft survives, and no prompt reaches the session. The failed read is not cached, so the next submit retries it. |
 | A warm command source | A builtin still dispatches locally, while a template and an unknown alias still travel as prompt text. |
 | A manual compaction that outlives its transport deadline | The host re-reads the durable compaction record and reports success when a new checkpoint landed, logs the mismatch, and rethrows the timeout when none did. A verdict the sidecar reported itself is never reconciled. |
+| A prompt arrives during manual compaction setup or while the sidecar runs | It waits for setup admission, then returns `AGENT_BUSY` without beginning a turn. Stop reaches the sidecar while compaction runs. A duplicate compaction is refused without clearing the first call's admission mark; prompts are admitted again after the owner settles. |
 | A transcript window that reads empty for a session with history | The selection re-reads once, keeps the snapshot the user already has, and otherwise reports `chat.sessionTranscriptEmpty`; the empty page is never cached, so hover prefetch cannot re-serve it. |
 
 **Automation:** `node --test apps/desktop/test/slash-command-source.test.mjs`,
+`node --test apps/desktop/test/agent-compact-session-operation.test.mjs`,
 `node --test apps/desktop/test/session-transcript-empty-read.test.mjs`,
 `node --test apps/desktop/test/plugin-timeout-budgets.test.mjs`,
 `pnpm --filter @pi-desktop/shared test`, and

@@ -4,6 +4,7 @@ export * from "./model-capabilities.js";
 export * from "./mode-prompts.js";
 export * from "./runtime.js";
 export * from "./parent-host-proxy.js";
+export { restoreSessionContext } from "./session-context-restore.js";
 export * from "./plugin-skills.js";
 export * from "./plugin-skills-prompt.js";
 export * from "./plugin-session-context.js";

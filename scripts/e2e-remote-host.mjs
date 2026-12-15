@@ -11,9 +11,9 @@
  * host-core binary (target/debug or PI_DESKTOP_HOST_BIN).
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { RacpClient, wsClientTransport } from "../packages/racp/dist/index.js";
@@ -30,7 +30,12 @@ for (const [label, path] of [["pi-host cli", cli], ["sidecar bundle", sidecar]])
   }
 }
 const hostBin = resolveHostBinary();
-const dataDir = mkdtempSync(join(tmpdir(), "pi-host-e2e-"));
+const tempRoot = realpathSync(tmpdir());
+const dataDir = realpathSync(mkdtempSync(join(tempRoot, "pi-host-e2e-")));
+const withinTemp = relative(tempRoot, dataDir);
+if (!withinTemp || withinTemp.startsWith("..") || isAbsolute(withinTemp)) {
+  throw new Error("remote-host E2E data directory escaped the temporary root");
+}
 const project = join(dataDir, "project");
 mkdirSync(project, { recursive: true });
 writeFileSync(join(project, "README.md"), "# remote project\n");
@@ -205,6 +210,27 @@ try {
   await owner.client.request("session/delete", { sessionId: created.session.id });
   const gone = await owner.client.request("session/list");
   record("session-delete-removes-on-host", !gone.sessions.some((session) => session.id === created.session.id));
+  const recovery = await owner.client.request("session/create", { title: "Transcript recovery", projectId: registered.project.id });
+  const recoveryId = recovery.session.id;
+  assert(/^[a-zA-Z0-9_-]+$/.test(recoveryId), "unexpected fixture session id");
+  const transcriptDir = join(dataDir, "sessions");
+  mkdirSync(transcriptDir, { recursive: true });
+  const stamp = recovery.session.createdAt;
+  const messageLine = (id, text) => JSON.stringify({
+    type: "message", id, role: "user", createdAt: stamp, blocks: [{ type: "text", text }],
+  }) + "\n";
+  const firstText = "Lang besked ".repeat(24_000);
+  const olderIds = Array.from({ length: 205 }, (_, i) => `older-${i}`);
+  writeFileSync(join(transcriptDir, recoveryId + ".jsonl"), Buffer.concat([
+    Buffer.from(JSON.stringify({ type: "session", schema: 1, sessionId: recoveryId, createdAt: stamp }) + "\n"),
+    ...olderIds.map((id, i) => Buffer.from(messageLine(id, i === 0 ? firstText : id))),
+    Buffer.from(messageLine("before-interruption", "Før")),
+    Buffer.from('{"type":"message","id":"interrupted","blocks":[{"type":"text","text":"'),
+    // A later append has terminated the line that ended mid-character.
+    Buffer.from([0xe2, 0x82, 0x0a]),
+    Buffer.from(messageLine("after-interruption", "Efter")),
+    Buffer.from(messageLine("before-interruption", "Før, opdateret")),
+  ]));
   await owner.client.close();
 
   // Restart: identity and the paired device survive; a fresh epoch resyncs.
@@ -214,6 +240,31 @@ try {
   const owner3 = client(`ws://127.0.0.1:${again.info.port}/v1/racp/ws`, paired.deviceToken);
   const init3 = await owner3.client.connect();
   record("device-credential-survives-restart", init3.principal.roles.includes("owner"));
+  const recovered = await owner3.client.request("session/attach", { sessionId: recoveryId });
+  const ids = recovered.snapshot?.items.map((item) => item.id);
+  record("transcript-restores-around-interrupted-utf8-append",
+    recovered.snapshot?.hasMoreHistory === true &&
+    ids?.at(-2) === "before-interruption" && ids.at(-1) === "after-interruption");
+  const tail = await owner3.client.request("session/history", { sessionId: recoveryId, limit: 1 });
+  const earlier = await owner3.client.request("session/history", {
+    sessionId: recoveryId, limit: 1, beforeItemId: tail.items[0]?.id,
+  });
+  record("history-pages-use-stable-logical-positions-and-latest-messages",
+    tail.hasMore && tail.items.length === 1 && tail.items[0].id === "after-interruption" &&
+    earlier.hasMore && earlier.items.length === 1 && earlier.items[0].id === "before-interruption" &&
+    earlier.items[0].content.content === "Før, opdateret");
+  let page = earlier;
+  const olderItems = [];
+  while (page.hasMore && olderItems.length < olderIds.length) {
+    page = await owner3.client.request("session/history", {
+      sessionId: recoveryId, limit: 32, beforeItemId: page.items[0]?.id,
+    });
+    assert(page.items.length > 0, "history stopped before reaching the first page");
+    olderItems.unshift(...page.items);
+  }
+  record("history-pages-restore-the-complete-long-transcript",
+    !page.hasMore && JSON.stringify(olderItems.map((item) => item.id)) === JSON.stringify(olderIds) &&
+    olderItems[0]?.content.content === firstText);
   await owner3.client.close();
 } catch (error) {
   record("headless-remote-host-e2e", false, `${error?.message ?? error}\n${stderr.slice(-3000)}`);

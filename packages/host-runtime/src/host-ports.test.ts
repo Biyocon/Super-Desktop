@@ -32,25 +32,31 @@ describe("host ports", () => {
     });
   });
 
-  it("pages history backwards from an item id", async () => {
-    const messages = ["m1", "m2", "m3", "m4"].map((id) => ({
+  it("asks the host for metadata and just the requested history page", async () => {
+    const messages = ["m2", "m3"].map((id) => ({
       id,
       role: "assistant" as const,
       content: id,
       createdAt: "2026-09-18T00:00:00.000Z",
       status: "complete" as const,
     }));
+    const calls: unknown[] = [];
     const port = createHostSessionPort(() => ({
-      async call<T>() {
-        return { session: { id: "s1", messages } } as T;
+      async call<T>(method: string, params: Record<string, unknown> = {}) {
+        calls.push([method, params]);
+        if (method === "session.getMetadata") return { session: { id: "s1" } } as T;
+        if (method === "session.historyPage") return { messages, hasMoreBefore: true } as T;
+        throw new Error(`unexpected host method ${method}`);
       },
     }));
+    expect(await port.get("s1")).toMatchObject({ id: "s1" });
     const page = await port.history("s1", { limit: 2, beforeItemId: "m4" });
     expect(page.items.map((item) => item.id)).toEqual(["m2", "m3"]);
     expect(page.hasMore).toBe(true);
-    const tail = await port.history("s1", { limit: 10 });
-    expect(tail.items.map((item) => item.id)).toEqual(["m1", "m2", "m3", "m4"]);
-    expect(tail.hasMore).toBe(false);
+    expect(calls).toEqual([
+      ["session.getMetadata", { id: "s1" }],
+      ["session.historyPage", { id: "s1", messageLimit: 2, beforeItemId: "m4" }],
+    ]);
     expect(await createHostSessionPort(() => null).get("s1")).toBeNull();
   });
 

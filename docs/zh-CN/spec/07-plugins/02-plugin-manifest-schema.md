@@ -414,7 +414,7 @@ MVP 只能实现：
 ## 7. 验证规则
 
 1. `schemaVersion` 必须是 `1`
-2. 需要 `id` / `name` / `version`
+2. 需要 `id` / `name` / `version` / `main`。插件 id 只能使用 `[A-Za-z0-9._-]`，不能是 `.` 或 `..`，不能以 `.` 结尾，也不能以 Windows 设备名开头（`con`、`prn`、`aux`、`nul`、`com1`–`com9`、`lpt1`–`lpt9`）。安装和开发加载会拒绝清理字符并忽略大小写后的存储名与现有插件相同的新 id，包括旧版本写入的注册记录。已有记录与文件保持原名。开发工具仍提示更严格的小写点分 id 格式。
 3. 声明 `ui.panel` 的清单是否需要隐式（自动填充）或通过显式声明获得 `ui.panel` 权限是一个 **悬而未决的问题**（在 [08-meta/open-questions.md](/zh-CN/spec/08-meta/open-questions) 中跟踪）
 4. 如果存在 `agentTools`，则必须声明 `agent.tool.register`
 5. 路径字段不得使用绝对路径或 `..`

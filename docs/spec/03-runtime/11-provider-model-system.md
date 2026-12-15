@@ -734,6 +734,10 @@ including reasoning-model routes. A resolved model record may explicitly set
 `compat.supportsDeveloperRole: true` when its endpoint is known to accept that
 role; this override is model-scoped and does not change other providers.
 
+Chat Completions requests to `mistral.ai` and its subdomains omit the `store`
+field. The effective request hostname controls this behavior, including for
+custom provider rows and models with separate reasoning compatibility flags.
+
 A catalog entry may additionally pin a model-level wire API (for example,
 `api: "openai-responses"`). When present it wins over the provider-wide
 `apiStyle`, so responses-only models under an `opencode_go` provider are sent

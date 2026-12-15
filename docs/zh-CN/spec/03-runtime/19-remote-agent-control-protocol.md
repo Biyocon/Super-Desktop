@@ -204,8 +204,8 @@ owner，工作区读取都按会话持久根、Host 忽略规则和 `PATH_OUTSID
 | `session/configure` | controller | 空闲时修改模式、provider/模型、思考等级或权限模式，规则同 `pi-desktop/session/configure` |
 | `session/fork` | controller | 将空闲会话（可指定消息 id）fork 为新的空闲会话 |
 | `session/rename` | controller | 重命名会话 |
-| `session/delete` | owner | 删除会话及其在 Host 上的 transcript |
-| `session/compact` | controller | 对活动会话执行手动上下文检查点 |
+| `session/delete` | owner | 仅在没有运行中轮次或手动压缩时删除 Host 上的会话及 transcript，否则返回 `CONFLICT` |
+| `session/compact` | controller | 对空闲会话执行手动上下文检查点；完成前拒绝重复压缩与新提示 |
 | `workspace/list` | viewer | 有界列出会话根下的条目，遵守 Host 忽略规则 |
 | `workspace/read` | viewer | 读取会话根下的一个有界文件，图片以 data URL 返回 |
 | `workspace/diff` | viewer | 返回会话根的工作树 diff |
@@ -216,6 +216,11 @@ owner，工作区读取都按会话持久根、Host 忽略规则和 `PATH_OUTSID
 | `connection/pair` | authenticated | 用升级请求携带的一次性配对令牌换取设备凭证（安全规格 §3.4）；仅在配对连接上有效（D448） |
 | `project/register` | owner | 将 Host 上的目录注册为项目：Host 规范化并校验路径，返回项目 id（D448） |
 | `project/browse` | owner | 列出 Host 某路径下的目录，有界，供远程目录选择器使用（D448） |
+
+Host 按会话串行执行提示、压缩准入与删除。手动压缩在调用 sidecar 前释放操作锁，
+以便 Stop 及时响应；运行时的忙碌标记会持续拒绝删除与新提示，直到拥有该标记的
+调用结束。传输超时后，标记会保留到 sidecar 确认会话空闲；状态读取失败时，
+删除和提示准入仍被拒绝。
 
 仍推迟的本地操作：
 

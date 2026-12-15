@@ -1,5 +1,11 @@
 # 04. E2E 测试 Plan
 
+### E2E-USAGE-explicit-zero-cache
+
+- **步骤**：转换缓存读取或写入为零的 Pi 用量，并通过适配器重放；再检查缺失、负数和非有限计数。
+- **预期**：已提供的零与不可用计数保持可区分；重放保留相同的已知值。
+- **状态**：单元测试覆盖（`packages/agent-runtime/src/agent-messages.test.ts`）；真实提供商验收待完成。
+
 ## Super-Desktop Windows 内部候选验收
 
 `WIN-SUPER-001`：对最终 NSIS 解包内容运行 `node scripts/e2e-windows-package.mjs`，
@@ -712,6 +718,16 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 - **里程碑**：M2
 - **状态**：涵盖源级回归；全视觉场景草稿
 
+#### E2E-TRANSCRIPT-stale-read-edit-race
+
+- **先决条件**：隔离的会话 fixture，包括延迟的有界详情读取、空闲编辑、需要工作区对齐的第二个项目，以及带实时尾部的运行中会话。
+- **步骤**：保持详情读取，在读取或对齐期间修改空闲会话记录及历史窗口，再返回旧响应。分别从空缓存、未变化缓存，以及较新流式快照到达期间的完整历史读取重复检查。
+- **预期**：编辑及其窗口仍可见并保留在缓存中；未变化的读取正常填充；运行中会话保留实时尾部。完整历史读取方收到响应，但不会覆盖较新的缓存。
+- **链接规格**：`04-ux/08-component-spec.md`
+- **验收**：C（切换会话）、数据安全
+- **里程碑**：M2
+- **状态**：单元测试覆盖（`session-select-stale-read.test.mjs`、`session-window-cache-race.test.mjs`、`full-transcript-refresh-race.test.mjs`）；受控生产渲染器 Electron fixture 通过（`pnpm test:e2e:session-window-cache-race`）。完整工作区 UI 场景仍待验证。
+
 #### E2E-011a：新会话，而另一个会话仍在流式传输
 
 - **先决条件**：已配置提供商；会话 A 正在流式传输很长的时间
@@ -753,12 +769,14 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 #### E2E-011c-1：命令完成后保留新草稿
 
 - **先决条件**：会话 A、B 均存在；可暂停 `/compact` API 响应。
-- **步骤**：在 A 发送 `/compact` 并暂停响应。将命令文字替换为新草稿后释放响应；
+- **步骤**：在 A 发送 `/compact` 并暂停响应。确认命令文字在响应到达前已经清空，
+  然后输入新草稿并释放响应；
   分别重复测试：在未修改的命令文字旁添加图片，以及完成前切换至 B。测试 `reentered` 变体时，
   在 compact pending 期间先将编辑器改为临时文字并 dispatch `input`，再输入完全相同的 `/compact`
   并再次 dispatch `input`，然后释放响应。最后运行一次完全未编辑的命令。
-- **预期**：完成后 A 的新文字和图片附件仍保留，B 的草稿不受影响，返回 A 后可恢复其新草稿。
-  `reentered` 即使最终文字与提交值相同，成功后仍显示 `/compact`；未编辑的提交草稿则正常清空。
+- **预期**：压缩尚未完成时，已提交的命令已经清空。完成后 A 的新文字和图片附件仍保留，
+  B 的草稿不受影响，返回 A 后可恢复其新草稿。`reentered` 即使最终文字与提交值相同，
+  成功后仍显示 `/compact`；未编辑的提交草稿保持清空。
 - **覆盖**：`scripts/e2e/composer-submission.tsx`，由
   `pnpm test:e2e:composer-paste` 执行；真实桌面录屏使用隔离数据，以及响应时间受控的本地模型。
 
@@ -1151,6 +1169,7 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 - **先决条件**：会话存在。
 - **步骤**：1) 删除会话。 2) 观察会话列表。
 - **预期**：会话已从列表中删除；数据不见了。
+- **大型暂存目录**：建立包含大量文件的会话并确认删除；行内显示本地化进度且菜单不可用，随后会话行及时消失，暂存目录在后台清理。清理期间重启后，启动扫描应删除已分离的目录。若删除被拒绝，行标题和菜单应恢复。
 - **链接规格**：`03-runtime/04-data-storage.md`
 - **接受**：F（删除会话）
 - **里程碑**：M2
@@ -1331,6 +1350,14 @@ task-candidate E2E 从请求工作树运行，但使用主工作区已经准备�
 - **接受**：G（加载本地插件）
 - **里程碑**：M4
 - **状态**：自动（协议烟雾：plugins.loadDev）
+
+#### E2E-PLUGIN-id-cannot-collide：相似插件 id 不得共用存储
+
+- **前提条件**：真实 host-core 二进制文件及隔离的数据目录。
+- **步骤**：安装 `e2e.foo_bar` 并写入数据。分别尝试以非法字符、大小写变体、末尾句点和 Windows 设备名安装或开发加载插件。将首个注册记录和清单改写为旧版本允许的 `e2e.foo!bar`，重启宿主，再尝试有效别名 `e2e.foo_bar`。
+- **预期**：所有冲突或非法 id 均返回 `PLUGIN_INVALID`；原有文件、数据及注册记录不变，同一 id 的正常重新安装仍可进行。
+- **链接规格**：`07-plugins/02-plugin-manifest-schema.md` §7
+- **状态**：自动化（`pnpm test:e2e:plugin-id-collision`）；Rust、SDK 和开发工具单元测试覆盖。
 
 #### E2E-022A：从模板创建插件
 
@@ -4924,7 +4951,7 @@ eleven-tool-round desktop paths are verified by
 - **里程碑**：M5
 - **状态**：单元覆盖（`composer-paste-files.test.mjs`、`composer-clipboard.test.mjs`）；
   `pnpm test:e2e:composer-paste` 挂载真实 ComposerInput、草稿/粘贴 hook、文件查看器、
-  生产 CSS 和沙盒 preload，以 Chromium ClipboardEvent 注入混合数据与原生 File，
+  生产 CSS 和沙盒 preload。先运行包括 `/compact` 在内的完整 Composer 提交场景，再运行粘贴及图片预览场景。以 Chromium ClipboardEvent 注入混合数据与原生 File，
   调用真实暂存文件写入器和受限文件读取器，核对字节并解码预览图片。
   需先构建桌面、安装 Electron，并有图形会话
   （Linux 可用 Xvfb）。测试不修改系统剪贴板，也不操作 Word；Word/各平台旅程
@@ -6098,8 +6125,19 @@ eleven-tool-round desktop paths are verified by
 - **里程碑**：M6+
 - **状态**：部分自动化 —— `apps/desktop/test/project-delete.test.mjs` 固定了两个菜单在传入项目
   当前运行会话 id 的情况下都能到达对话框、对话框的运行中会话行与“停止任务并删除”标签、abort 循环
-  先于 `deleteProject` 执行、`CONFLICT` 兜底路径，以及所有已发布语言包中的新文案；端到端旅程仍为
-  草稿
+  先于 `deleteProject` 执行、`CONFLICT` 兜底路径，以及所有已发布语言包中的新文案。
+  `apps/desktop/test/manual-compaction-project-remove.test.mjs` 覆盖项目删除期间的进程级压缩
+  标记，包括丢失压缩响应的情况；端到端旅程仍为草稿
+
+### E2E-SESSION-delete-running-turn
+
+- **前提条件**：一个仍在流式输出的会话、一个空闲会话，两者都出现在侧边栏。
+- **步骤**：确认删除运行中的会话，然后同时选中两个会话并执行批量删除。另在侧边栏检查与主进程删除之间启动轮次，重复操作。
+- **预期**：运行中的会话及其转录本保留，其行和当前选择仍可用，并显示本地化提示。空闲会话可以删除；仅当活动会话确实已删除时才进行后备导航。排队中的提示与删除不能越过会话操作锁。
+- **补充场景**：手动压缩配置期间排队的删除先等待会话操作锁，在压缩标记出现后返回 `AGENT_BUSY`。传输超时后，删除与提示仍受阻，直到 sidecar 状态读取确认空闲。sidecar 仍可能写入该会话时，不执行宿主删除流程。
+- **链接规格**：`03-runtime/01-ipc-protocol.md` §会话、`04-ux/08-component-spec.md` §3.9。
+- **验收**：F（持久化）、品质。
+- **状态**：部分自动化 —— `apps/desktop/test/session-delete-running-guard.test.mjs` 使用并发轮次和删除操作运行生产 IPC 处理器；`rpc::tests::session_delete_refuses_running_turn_and_preserves_transcript` 验证宿主 RPC 与持久转录本；`packages/host-runtime/src/runtime-service.test.ts` 与 `apps/pi-host/src/host-operations.test.ts` 检查远端压缩准入、忙碌状态与删除；`apps/pi-host/src/remote-session-delete-ws.test.ts` 使用内存宿主与 sidecar 通过真实本地 RACP-WS 连接验证拒绝和后续成功；`apps/desktop/test/remote-backend.test.mjs` 检查远程桌面的错误转换；`pnpm test:e2e:session-delete-running` 在隔离的 Electron 中测试生产 store 与 Sidebar 组件，包括单项拒绝、竞态拒绝、混合批量删除和本地化提示。`pnpm test:e2e:remote-host` 使用真实 pi-host、sidecar 和 host-core 进程覆盖空闲会话删除。使用这些进程验证运行中轮次的删除拒绝，以及打包应用验证，仍为草稿。
 
 ### E2E-SESSION-two-click-delete-arms-first
 
@@ -6806,6 +6844,12 @@ eleven-tool-round desktop paths are verified by
 - **状态**：单元覆盖（`work-panel-window.test.mjs`：跨显示器拖动采纳落点、
   原显示器重排回归、工作区域规范化）；双显示器桌面端旅程与
   重启／热插拔分支待补
+
+### E2E-SUBAGENT-archived-history
+
+- **步骤**：保存含 34 条记录的子代理历史以及一条无关的子记录。重启宿主后继续子代理，再尝试继续一个存档读取量超过预算的子代理。
+- **预期**：主代理收到 Task 结果。选中的子代理分页恢复自己的历史，不包含其他子代理的记录。超出预算的子代理不发起提供方请求。
+- **命令**：`pnpm test:e2e:subagent-models`，使用真实宿主和 sidecar 以及本地模拟提供方。
 
 #### E2E-166：子代理模型选择
 
@@ -7628,17 +7672,17 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
 
 #### E2E-234：工作区安全拒绝名单与忽略层
 
-- **前提条件**：一个项目包含 `.env`、`.env.example`、`server.pem`、`keys/id_rsa`、
+- **前提条件**：一个项目包含 `.env`、`.env.example`、`server.pem`、`.npmrc`、`keys/id_rsa`、
   `notes.txt`、`node_modules/pkg/index.js`、`generated/out.txt`、`debug.log`，以及
   根目录下写有 `generated/` 的 `.pi-desktopignore`。每个文件都包含单词 `needle`。
   会话为 Agent 模式，权限模式 `auto`。
-- **步骤**：1）请求 `Read` `.env`，再请求 `Read` `.env.example`。2）请求 `Write`
+- **步骤**：1）请求 `Read` `.env` 和 `.npmrc`，再请求 `Read` `.env.example`。2）请求 `Write`
   到 `keys/id_rsa`。3）对 `needle` 运行无范围的 `Grep` 和 `Glob`。4）以
   `path: node_modules/pkg` 和 `path: generated` 运行 `Grep`。5）分别在安装了系统 `rg`
   和设置 `PI_DESKTOP_DISABLE_RG=1` 的情况下重复步骤 1。
 - **预期**：步骤 1 和 2 以 `WORKSPACE_PATH_DENIED` 失败，`.env.example` 的读取成功，
   且不会创建 `keys/id_rsa` 文件。无范围搜索只列出 `notes.txt` 和 `.env.example`：
-  `.env`、`server.pem`、`node_modules`、`generated` 和 `debug.log` 都不出现。显式路径
+  `.env`、`.npmrc`、`server.pem`、`node_modules`、`generated` 和 `debug.log` 都不出现。显式路径
   搜索各返回一条命中。进程内遍历器与 `rg` 快速路径产生相同的文件集。
 - **链接规格**：`03-runtime/15-workspace-ignore-rules.md`、
   `03-runtime/08-error-codes.md` §3.3、D032
@@ -7751,6 +7795,50 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
   和本地 SSE，并在 Host 结算前持久化运行时消息；不覆盖 Electron 队列/outbox
   界面或真实提供商。候选与基线 SHA 及结果记录于验证报告；既有账本测试另用
   `pnpm test:e2e:collaboration` 运行。
+
+#### E2E-SESSION-context-restore
+
+- **步骤**：重启宿主后重新打开一段含 70 条消息的对话。重建会话运行时，在恢复两页之间写入压缩检查点。再测试锚点缺失、锚点为空、以及当前提示即为锚点。
+- **预期**：模型按顺序收到历史消息，当前提示只出现一次。有有效锚点时跳过已压缩的历史，游标失效时使用更新后的摘要和最近的消息重试。没有可用锚点时，恢复完整顶层历史；当前提示为锚点时仍保留摘要。
+- **命令**：`pnpm test:e2e:session-completion`，使用真实宿主、sidecar 和本地模拟提供方。
+
+#### E2E-SESSION-outbox-tool-image-replay
+
+- **步骤**：用临时配置目录启动已构建的 Electron 应用，目录中的待发送文件包含一条旧格式和一条编码的工具图片消息。Electron 退出后，通过宿主重新打开会话。
+- **预期**：启动后队列清空，并按顺序恢复两条消息、完整工具结果及原始 JSON 文本。进程测试还会中断队列和归档文件的替换，验证中断恢复仅归档每条消息一次。
+- **命令**：`pnpm test:e2e:boot`。
+
+#### E2E-SESSION-Electron-history-actions
+
+- **步骤**：在已构建的桌面应用中打开预置会话，删除一个用户回合，切换到归档答案，在本地模拟模型开始回复前后各停止一次。退出 Electron 后重新打开同一配置目录。
+- **预期**：仅删除选定回合，显示归档答案。未应答时恢复草稿，已开始的回复则以中止状态保留。宿主重启后历史记录一致。
+- **命令**：`pnpm test:e2e:history-actions`。
+
+#### E2E-SESSION-large-history-mutations
+
+- **步骤**：逐条写入超过 64 MiB 的不同截图，尝试旧式整段上传，再按标识撤回未回答的提示、切换归档修订并删除该回合。重启宿主并分页读取保留的图片。
+- **预期**：超限上传被拒绝，标识请求小于 512 字节，活动回合中的删除被拒绝。保留的图片和原始 JSON 文本完整恢复，重复删除或撤回不作修改。
+- **命令**：`pnpm test:e2e:history-mutations`。
+
+#### E2E-SESSION-upstream-tool-images
+
+- **步骤**：重启宿主后打开一段含上游格式图片的对话，读取最近消息、历史分页和模型上下文恢复分页。
+- **预期**：三个读取入口均返回完整的工具结果和原始 JSON 文本。对话记录文件的字节保持不变。
+  再用 v19 数据库及旧格式对话启动，检查 v19 备份和首次追加前未改写的文件。追加后检查文件头和每条记录内的图片去重，再分页读取两条完整记录。
+- **命令**：`pnpm test:e2e:session-completion`。
+
+#### E2E-SESSION-live-compaction
+
+- **步骤**：打开较长的对话，通过 sidecar 和本地模拟提供方执行手动压缩，再在同一运行时发送提示。
+- **预期**：下一次提示使用已保存的摘要，旧对话仍完整保存在磁盘上。运行时测试覆盖写入失败时保留记录，以及已确认记录在未确认记录之后按原顺序恢复。
+- **命令**：`pnpm test:e2e:session-completion`。
+
+#### E2E-SESSION-idle-runtime
+
+- **步骤**：打开另一段对话，固定当前显示的会话，立即执行测试清理。
+  暂停一个本地模拟提供方的响应后再次清理，然后向已经释放的会话发送提示。
+- **预期**：可见会话和正在运行的会话保留。已释放的会话启动新的运行时，并恢复当前检查点和最近消息。
+- **命令**：`pnpm test:e2e:session-completion`。单元测试覆盖 30 分钟阈值、待批准计划、扩展和并发清理。
 
 #### E2E-SESSION-hover-card-model-and-links：会话 hover 卡片展示可读模型并支持创建关系导航
 
@@ -7913,6 +8001,16 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
 - **里程碑**：M5
 - **状态**：单元覆盖（`apps/desktop/test/git-clone.test.mjs`）
 
+
+#### E2E-CLONE-timeout-cleans-only-owned-destination
+
+- **前提条件**：隔离的父目录，以及可在 Git 或辅助进程仍占用目标目录时触发超时的克隆 fixture。
+- **步骤**：启动克隆并触发超时，等待本次子进程树关闭，然后用同一名称重试。另用请求前已存在的目录和悬空符号链接重复检查。
+- **预期**：超时请求报告 `TIMEOUT`；确认进程关闭后，在重试前清理本次创建的不完整目录。无法确认关闭时保留目录。已有目录保留；符号链接只解除链接，不递归进入目标。清理失败须记录，且不得删除无关文件。
+- **链接规格**：`03-runtime/01-ipc-protocol.md` §9
+- **验收**：D（工作区）、数据安全
+- **里程碑**：M5
+- **状态**：单元测试覆盖（`apps/desktop/test/git-clone.test.mjs`）；真实平台进程生命周期仍需验证。
 
 #### E2E-258：新建项目对话框可以直接从 Git 仓库开始
 
@@ -8457,6 +8555,7 @@ runner 会在运行时的隔离临时目录中生成六个插件形态 fixture�
 - **前置条件**：已构建 host-core、shared 与 agent-runtime；隔离的临时数据目录；仅回环的 fixture provider。不使用真实凭证。
 - **步骤**：追加一条含 U+2028/U+2029、中文、emoji 以及转义 CR/LF 的用户消息；读取、重启 host 后再读。通过 AgentSidecar 发送 Unicode 提示；经 parent host proxy 恢复历史；流式返回并持久化 Unicode 回复。发送一条含相同字符的未知方法，再发健康检查。
 - **预期**：文本在持久化与所有 stdio 方向上保持不变。请求在 RPC 超时前完成；错误回复之后的请求仍可用。无需迁移现有会话。
+- **超限响应**：以较低的测试上限启动另一个宿主，同时恢复一个超限会话和一个较小的会话。只有超限请求收到带有 `host-response` 范围的 `LIMIT_EXCEEDED`；较小的会话仍可恢复。使用正常上限重启宿主后，较大的记录完整恢复。
 - **自动化**：`pnpm test:e2e:rpc-unicode`；`packages/shared/src/ndjson.test.ts` 额外覆盖每个 UTF-8 切分位置、连续帧、CRLF、EOF 与销毁。
 - **规格**：03-runtime/06-host-rpc-protocol §2。
 - **验收**：A（运行时），C（会话）。
@@ -9021,9 +9120,11 @@ the latest destination. These assertions measure work counts, not device FPS.
 | `composer/commands` 失败时输入 `/compact` | 提交被拒绝并显示 `chat.slashCommandSourceUnavailable`，草稿保留，没有任何提示词进入会话。失败的读取不入缓存，因此下一次发送会重试。 |
 | 指令源缓存仍热 | 内置指令仍在本地分发；模板与未知别名仍走提示词路径。 |
 | 手动压缩超过其传输超时 | 宿主重新读取持久化压缩记录：发现新检查点已落盘就报告成功并记录该不一致，未落盘则原样抛出超时。sidecar 自己报告的判定绝不被改写。 |
+| 手动压缩配置期间或 sidecar 执行期间收到提示 | 提示等待配置准入，然后以 `AGENT_BUSY` 拒绝，不开启轮次。压缩期间 Stop 仍可到达 sidecar。重复压缩不会清除首次调用持有的准入标记；首次压缩结束后提示恢复准入。 |
 | 有历史的会话读到空记录窗口 | 选择流程再读一次，随后保留用户已有的快照，否则显示 `chat.sessionTranscriptEmpty`；这类空页绝不入缓存，因此悬停预取不会反复提供它。 |
 
 **自动化：** `node --test apps/desktop/test/slash-command-source.test.mjs`、
+`node --test apps/desktop/test/agent-compact-session-operation.test.mjs`、
 `node --test apps/desktop/test/session-transcript-empty-read.test.mjs`、
 `node --test apps/desktop/test/plugin-timeout-budgets.test.mjs`、
 `pnpm --filter @pi-desktop/shared test`、`pnpm --filter @pi-desktop/host-runtime test`。

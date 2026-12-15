@@ -35,6 +35,21 @@ function definition(
 }
 
 describe("parseSubagentDefinition", () => {
+  it("reads explicit metadata and tools from a UTF-8 BOM document", () => {
+    const result = parse(
+      "\uFEFF---\r\nname: read-only-reviewer\r\ndescription: Reviews a diff.\r\ntools: [Read]\r\n---\r\nReview it.",
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      definition: {
+        name: "read-only-reviewer",
+        description: "Reviews a diff.",
+        tools: ["Read"],
+        prompt: "Review it.",
+      },
+    });
+  });
+
   it("reads the document a project would actually write", () => {
     const result = parse(`---
 name: code-reviewer

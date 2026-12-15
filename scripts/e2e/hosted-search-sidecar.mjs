@@ -195,7 +195,7 @@ export class OfflineSidecar {
 export function fixtureHost({ history = [], instructions = false } = {}) {
   return async (method, params) => {
     switch (method) {
-      case "session.get": return { session: { id: params.id, messages: history } };
+      case "session.restoreContext": return { messages: history, compaction: null, nextCursor: null };
       case "project.instructions.resolve": return {
         entries: instructions ? [{
           source: "nested/AGENTS.md",

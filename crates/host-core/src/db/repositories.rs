@@ -186,7 +186,7 @@ impl Database {
                 archive_legacy_db(path, legacy)?;
                 return Self::open(path);
             }
-            SCHEMA_VERSION => {}
+            19 | SCHEMA_VERSION => {}
             other => {
                 return Err(anyhow!(
                     "database schema version {other} is newer than supported {SCHEMA_VERSION}"
@@ -210,6 +210,10 @@ impl Database {
         }
         if migrated_version == 18 {
             migrate_v18_to_v19(&conn, path)?;
+            migrated_version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        }
+        if migrated_version == 19 {
+            super::tool_image_storage_migration::migrate(&conn, path)?;
         }
         let db = Self { conn, data_dir };
         db.boot_maintenance()?;

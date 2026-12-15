@@ -8,6 +8,7 @@ import { ROUTE_LOCAL, type BackendRouter } from "../remote/backend-router";
 import { registerAgentExtensionIpc } from "../agent-extensions-ipc";
 import { readNpmPath, writeNpmPath } from "../npm-preferences";
 import { registerAgentIpc } from "./agent-ipc";
+import type { ManualCompactionGuard } from "./manual-compaction-guard";
 import { registerAppIpc } from "./app-ipc";
 import { registerDiagnosticsIpc } from "./diagnostics-ipc";
 import { registerMarketIpc } from "./market-ipc";
@@ -47,6 +48,7 @@ export type RegisterIpcDependencies = {
   traySessions: ReturnType<typeof createTraySessions>;
   taskbarUnreadBadge: ReturnType<typeof createTaskbarUnreadBadge>;
   getSidecar: () => AgentSidecar | null;
+  manualCompaction: ManualCompactionGuard;
   getAgentHostBridge: () => AgentHostBridge | null;
   /**
    * Resolves the remote backend router once it exists. Renderer IPC calls whose
@@ -82,6 +84,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getMainWindow,
     getHost,
     getSidecar,
+    manualCompaction,
     getAgentHostBridge,
     getBackendRouter,
     getNotificationViewingSessionId,
@@ -101,6 +104,11 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     sessionCapabilityContext,
     enrichSession,
     acquireSessionOperation,
+    isSessionBusy,
+    beginTranscriptRewrite,
+    forgetTranscriptRewriteHistory,
+    recordTurnStart,
+    flushInflightCheckpoint,
     stripWinLongPrefix,
     normalizeSettings,
     validateSettingsWrite,
@@ -252,6 +260,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getSidecar,
     dataDir,
     activeTurns,
+    manualCompaction,
     sessionProjects,
     persistenceOutbox,
     logger,
@@ -259,6 +268,10 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     sessionCapabilityContext,
     enrichSession,
     acquireSessionOperation,
+    isSessionBusy,
+    beginTranscriptRewrite,
+    forgetTranscriptRewriteHistory,
+    flushInflightCheckpoint,
     stripWinLongPrefix,
   });
   registerSettingsIpc({
@@ -334,6 +347,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getMainWindow,
     getHost,
     getSidecar,
+    manualCompaction,
     dataDir,
     isDevelopmentBuild,
     plugins,
@@ -385,12 +399,14 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     persistenceOutbox,
     dataDir,
     activeTurns,
+    manualCompaction,
     isTurnDispatchable,
     activeTurnUsages,
     approvedExecutionIdsBySession,
     claimedExecutionSessions,
     resolveAgentRuntimeLaunch,
     acquireSessionOperation,
+    recordTurnStart,
     finishTurn,
     lockAbortReason,
     finishApprovedExecution,

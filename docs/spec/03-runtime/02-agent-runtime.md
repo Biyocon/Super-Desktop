@@ -30,6 +30,15 @@ crates/host-core (tool execution + permissions)
 - bind tool bridge
 - subscribe/normalize pi events
 
+The sidecar checks once a minute for session runtimes that have been idle for
+30 minutes. It retains the viewed Desktop session, trusted extension runtimes,
+plans awaiting approval, and sessions with work in flight. Desktop main
+sends the viewed session as `foregroundSessionId` in `sidecar.configure` on
+startup and when the view changes. Pass null to clear the pin. A released
+runtime reconstructs model context from saved history and its latest
+compaction checkpoint on the next prompt. The sidecar keeps its existing
+provider state across the release.
+
 ### 3.2 AgentHostFacade (Electron main)
 - session routing
 - process supervision
@@ -167,6 +176,11 @@ multiply the budget. The captured response status is applied before classifying
 the provider message in both phases, so a generic 429 body still enters the
 429 budget while known non-retryable classifications remain terminal. The main
 session and builtin subagents use the same controller and policy.
+
+Volcengine `AccountOverdueError` and its explicit overdue-balance message are
+terminal `PROVIDER_ERROR` responses even when the HTTP status is 429. They do
+not consume the rate-limit retry budget; unrelated balance messages retain
+their normal HTTP classification.
 
 429 retries are silent at the transcript lifecycle: no intermediate assistant
 error, lifecycle `error`, `turn_end`, `agent_end`, or duplicate assistant
@@ -423,6 +437,12 @@ without persisting anything or changing the active checkpoint; installation
 re-estimates, appends through host-core, updates the active checkpoint, and
 emits `compaction_end`. The blocking path composes the two back to back.
 
+After the Host records a checkpoint, the running runtime releases the
+compacted model entries and keeps their IDs to ignore retried events. It
+also releases delegate bodies whose row IDs, Task IDs, and agent names the
+Host confirms. Their positions remain available for ordered replay on
+resume. Unconfirmed rows stay in memory while the outbox catches up.
+
 **What survives a checkpoint.** A successful checkpoint leaves the model context
 as the summary plus, at most, one **user** message; assistant and tool messages
 are dropped from model context and remain in the visible transcript. pi's
@@ -525,6 +545,10 @@ and schemas exactly once. The budget uses the larger of this full-request
 estimate and the calibrated message estimate. This is a hard floor before the
 first calibration sample and prevents counting overhead twice after an
 unanchored residual has learned it.
+
+Pi usage conversion retains supplied finite, nonnegative cache-read and
+cache-write counters, including zero. Missing, negative, or non-finite values
+remain absent; previously stored absent counters are not filled with zero.
 
 The calibration still measures the two errors separately — per-character bias
 as a scale-free ratio over the guessed tail, and an unanchored residual as a
@@ -756,6 +780,9 @@ criterion-by-criterion report of what was met and the evidence observed.
   message that replays a claimed call while carrying a new one keeps its new
   call in place; no writer produces that partial replay, and the guard does not
   reorder messages to close the gap it leaves (D620).
+- Provider requests order JSON object keys in tool arguments consistently,
+  including objects inside arrays. Live calls and calls restored from history
+  serialize the same way. Array order and the stored arguments are preserved.
 - The agent loop owns its context array. `prepareNextTurn` hands pi a copy of
   the live state — for a delegate turn boundary too — exactly as pi's own
   `createContextSnapshot()` does for `prompt()` and `continue()`: pi's loop

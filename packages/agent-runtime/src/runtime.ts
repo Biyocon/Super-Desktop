@@ -14,7 +14,6 @@ import {
   Agent,
   BACKGROUND_CONTEXT,
   compact,
-  convertToLlm,
   estimateContextTokens,
   estimateTokens,
   prepareCompaction,
@@ -119,6 +118,7 @@ import type { RuntimeHost } from "./host-client.js";
 import { classifyAgentError } from "./agent-errors.js";
 import {
   assistantContent,
+  convertToProviderMessages,
   isRecord,
   nowIso,
   timestampMs,
@@ -161,6 +161,7 @@ import {
 } from "./context-budget.js";
 import { PathMutex } from "./path-lock.js";
 import { DelegationChainRegistry } from "./delegation-chain.js";
+import { restoreSessionContext } from "./session-context-restore.js";
 import {
   extractReadFiles,
   isReadOnlyToolName,
@@ -920,6 +921,14 @@ export type AgentRuntimeOptions = {
   /** Persisted transcript to seed the agent with (session isolation: each
    * session's agent carries only its own history). */
   history?: UiMessage[];
+  /** Task chain metadata from before the model's checkpoint. */
+  archivedTasks?: UiMessage[];
+  /** Fail before launching if a shortened restore cannot apply its checkpoint. */
+  requireCheckpointAnchor?: boolean;
+  /** The current prompt was removed from history at the checkpoint boundary. */
+  checkpointPrompt?: UiMessage;
+  /** Delegate transcripts were left in Host storage by the parent restore. */
+  archivedDelegationHistory?: boolean;
   /** Latest host-owned checkpoint used only to rebuild model context. */
   compaction?: ContextCompactionRecord;
   compactionSettings?: ContextCompactionSettings;
@@ -1560,6 +1569,12 @@ function estimateVisibleResponseOutputTokens(
   return Math.max(1, Math.ceil(Array.from(visible).length / 4));
 }
 
+export class MissingRestoreCheckpointAnchor extends Error {
+  constructor() {
+    super("Restored compaction checkpoint has no model entry");
+  }
+}
+
 export class DesktopAgentRuntime {
   private agent: Agent;
   private models: Models;
@@ -1599,9 +1614,10 @@ export class DesktopAgentRuntime {
   private delegations = new Map<string, DelegationRecord>();
   /** Resumable chains rebuilt from the transcript and updated as Task settles. */
   private readonly delegationChains = new DelegationChainRegistry();
-  /** Transcript rows used to rebuild a resumed delegate's context (ADR 0279):
-   * the seed history at launch plus every row this session's delegates emit. */
-  private readonly transcriptHistory: UiMessage[];
+  /** Task metadata and the delegate bodies currently needed for resume. */
+  private transcriptHistory: UiMessage[];
+  private readonly archivedDelegationLoads = new Map<string, Promise<void>>();
+  private readonly releasedDelegationRowIds = new Set<string>();
   /** Row ids already in `transcriptHistory` from live delegate events, so a
    * retried stream appends once. */
   private readonly appendedDelegationRowIds = new Set<string>();
@@ -1743,6 +1759,9 @@ export class DesktopAgentRuntime {
   private terminatingToolCalls = new Set<string>();
   private fullEntries: MessageEntry[];
   private activeCompaction?: ContextCompactionRecord;
+  /** Compact identities prevent retried runtime events replaying old rows. */
+  private readonly compactedEntryIds = new Set<string>();
+  private leadingCheckpoint?: { id: string; throughMessageId: string; prompt?: UserMessage };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
   private pendingUserMessageId?: string;
@@ -1815,12 +1834,41 @@ export class DesktopAgentRuntime {
     this.models = models;
     const runtimeApiKey = providerRequestKey(this.provider);
 
-    this.transcriptHistory = [...(opts.history ?? [])];
-    this.fullEntries = this.historyToEntries(this.transcriptHistory);
+    const history = opts.history ?? [];
+    this.transcriptHistory = [...(opts.archivedTasks ?? [])];
+    for (const row of history) {
+      if (row.parentToolCallId) {
+        this.transcriptHistory.push(row);
+      } else if (row.role === "tool" && row.toolName === SUBAGENT_TOOL_NAME) {
+        const details = isRecord(row.toolResult) ? row.toolResult.details : undefined;
+        this.transcriptHistory.push({
+          id: row.id, role: "tool", content: "", createdAt: row.createdAt, status: row.status,
+          toolName: row.toolName, toolCallId: row.toolCallId, toolArgs: row.toolArgs,
+          toolStatus: row.toolStatus, toolResult: { details },
+        });
+      }
+    }
     this.activeCompaction = opts.compaction;
-    this.delegationChains.hydrate(
-      rebuildChainsFromTranscript(this.transcriptHistory),
-    );
+    if (opts.checkpointPrompt && opts.compaction) {
+      const entry = this.historyToEntries([opts.checkpointPrompt])[0];
+      this.leadingCheckpoint = {
+        id: opts.compaction.id,
+        throughMessageId: opts.compaction.throughMessageId,
+        prompt: entry?.message.role === "user" ? entry.message : undefined,
+      };
+    }
+    this.fullEntries = this.leadingCheckpoint ? [] : this.historyToEntries(history);
+    if (opts.requireCheckpointAnchor && !this.leadingCheckpoint &&
+      !this.fullEntries.some((entry) => entry.id === opts.compaction?.throughMessageId)) {
+      this.hostCloseUnsubscribe?.();
+      this.streamSink.dispose();
+      throw new MissingRestoreCheckpointAnchor();
+    }
+    const chains = rebuildChainsFromTranscript(this.transcriptHistory);
+    if (opts.archivedDelegationHistory) {
+      for (const chain of chains) chain.archivedReadsPending = true;
+    }
+    this.delegationChains.hydrate(chains);
     const skillsPrompt = pluginSkillsPrompt(this.pluginSkills);
     // Parts: [0] is the product persona; [1:] are operational rules a custom
     // SYSTEM.md must not remove (tool guidance, delegation, scratch, skills).
@@ -1995,7 +2043,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       // guaranteed for both a rebuilt context and one that grew in this process.
       convertToLlm: (messages) =>
         alignRetainedReasoningIdentity(
-          convertToLlm(this.dropDuplicateToolCalls(messages)),
+          convertToProviderMessages(this.dropDuplicateToolCalls(messages)),
           this.reasoningReplayIdentity(),
         ),
       prepareNextTurnWithContext: (context, signal) =>
@@ -2810,24 +2858,38 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
   ): Entry[] {
     const entries: Entry[] = [...this.fullEntries];
     if (!checkpoint) return entries;
-    const throughIndex = entries.findIndex(
+    const leading = checkpoint.id === this.leadingCheckpoint?.id;
+    const throughIndex = leading ? -1 : entries.findIndex(
       (entry) => entry.id === checkpoint.throughMessageId,
     );
-    if (throughIndex < 0) return entries;
+    if (throughIndex < 0 && !leading) return entries;
+    const retainedTail = retainedTailForContext(checkpoint.retainedTail, checkpoint.details) ?? [];
+    const repeatedPrompt = leading ? this.leadingCheckpoint?.prompt : undefined;
+    if (repeatedPrompt !== undefined) {
+      const blocks = (content: UserMessage["content"]) =>
+        typeof content === "string" ? [{ type: "text", text: content }] : content;
+      for (let index = retainedTail.length - 1; index >= 0; index--) {
+        const candidate = retainedTail[index];
+        if (candidate.role !== "user") continue;
+        if (candidate.timestamp >= repeatedPrompt.timestamp &&
+          safeJson(blocks(candidate.content)) === safeJson(blocks(repeatedPrompt.content))) {
+          retainedTail.splice(index, 1);
+        }
+        break;
+      }
+    }
     const compactionEntry: CompactionEntry = {
       type: "compaction",
       id: checkpoint.id,
       seq: throughIndex + 1,
-      parentId: checkpoint.throughMessageId,
+      parentId: leading ? null : checkpoint.throughMessageId,
       timestamp: timestampMs(checkpoint.createdAt),
       summary: checkpoint.summary,
       tokensBefore: checkpoint.tokensBefore,
       // pi 0.84 dereferences `retainedTail` unconditionally when it finds a
       // previous compaction entry, so a checkpoint restored without a usable
       // tail has to read as empty rather than absent.
-      retainedTail:
-        retainedTailForContext(checkpoint.retainedTail, checkpoint.details) ??
-        [],
+      retainedTail,
       details: toJsonValue(checkpoint.details),
       // Desktop-owned checkpoints are not pi extension-hook compactions.
       fromHook: false,
@@ -2842,13 +2904,17 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     );
   }
 
+  private lastModelEntryId(): string | undefined {
+    return this.fullEntries.at(-1)?.id ?? this.leadingCheckpoint?.throughMessageId;
+  }
+
   private appendLiveEntry(id: string, message: AgentMessage): void {
-    if (!id || this.fullEntries.some((entry) => entry.id === id)) return;
+    if (!id || this.compactedEntryIds.has(id) || this.fullEntries.some((entry) => entry.id === id)) return;
     this.fullEntries.push({
       type: "message",
       id,
       seq: this.fullEntries.length,
-      parentId: this.fullEntries.at(-1)?.id ?? null,
+      parentId: this.fullEntries.at(-1)?.id ?? this.leadingCheckpoint?.id ?? null,
       timestamp: timestampMs(message.timestamp),
       message,
     });
@@ -3985,6 +4051,46 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     return undefined;
   }
 
+  private async restoreArchivedDelegation(chain: DelegationChain, epoch: number): Promise<void> {
+    const id = chain.delegateSessionId;
+    let pending = this.archivedDelegationLoads.get(id);
+    if (!pending) {
+      pending = (async () => {
+        const { messages } = await restoreSessionContext(this.host, this.sessionId, {
+          kind: "delegation",
+          parentToolCallIds: chain.toolCallIds,
+        });
+        if (this.disposed || this.runCancelled || this.turnHadError || epoch !== this.turnEpoch) {
+          throw new Error("The parent turn ended before the delegation history was restored.");
+        }
+        const chainCalls = new Set(chain.toolCallIds);
+        const archivedById = new Map(selectChainRows(messages, chain).map((row) => [row.id, row]));
+        this.transcriptHistory = this.transcriptHistory.flatMap((row) => {
+          const restored = archivedById.get(row.id);
+          archivedById.delete(row.id);
+          if (!row.parentToolCallId || !chainCalls.has(row.parentToolCallId) ||
+            row.agentName !== chain.agentName || !this.releasedDelegationRowIds.delete(row.id)) return [row];
+          return restored ? [restored] : [];
+        });
+        const archived = [...archivedById.values()];
+        for (let end = archived.length; end > 0;) {
+          const start = Math.max(0, end - 1024);
+          this.transcriptHistory.unshift(...archived.slice(start, end));
+          end = start;
+        }
+        const reads = extractReadFiles(selectChainRows(this.transcriptHistory, chain));
+        this.delegationChains.restoreReadBudget(id, reads.files, reads.lineCount);
+        this.refreshResumablePrompt();
+      })();
+      this.archivedDelegationLoads.set(id, pending);
+    }
+    try {
+      await pending;
+    } finally {
+      if (this.archivedDelegationLoads.get(id) === pending) this.archivedDelegationLoads.delete(id);
+    }
+  }
+
   /**
    * Rebuild the delegate's prior conversation from its transcript rows. The
    * rows carry `parentToolCallId` for exactly the chain's `Task` calls, so the
@@ -4175,9 +4281,14 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const startedAt = Date.now();
         // The delegate runs in the background (ADR 0089): `Task` returns
         // immediately with a delegation id, and TaskWait converges later.
-        const resumeLookup = resume
+        const resumeEpoch = this.turnEpoch;
+        let resumeLookup = resume
           ? this.resolveResumeChain(resume, definition.name)
           : undefined;
+        if (resumeLookup?.ok && resumeLookup.chain.archivedReadsPending) {
+          await this.restoreArchivedDelegation(resumeLookup.chain, resumeEpoch);
+          resumeLookup = this.resolveResumeChain(resume, definition.name);
+        }
         if (resume && resumeLookup && !resumeLookup.ok) {
           return this.subagentToolError(toolCallId, resumeLookup.message);
         }
@@ -4187,7 +4298,6 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         // never swap models by accident. When the recorded binding is gone the
         // run continues on the definition's current one and says so in its
         // lifecycle details, because refusing would strand the chain forever.
-        const resumeEpoch = this.turnEpoch;
         const resumedProvider = resumedChain
           ? await this.resumedChainProvider(resumedChain, definition)
           : undefined;
@@ -4637,7 +4747,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     const call = this.delegateToolCalls.get(event.toolCallId);
     const ts = new Date(envelope.ts ?? Date.now()).toISOString();
     return {
-      id: `delegate-tool-${event.toolCallId}`,
+      id: event.toolCallId,
       role: "tool",
       content: "",
       createdAt: ts,
@@ -6052,7 +6162,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       retentionMode === "active_turn" && latestUser ? [latestUser] : [];
     return {
       ...preparation,
-      firstKeptEntryId: this.fullEntries.at(-1)?.id,
+      firstKeptEntryId: this.lastModelEntryId(),
       messagesToSummarize,
       turnPrefixMessages: [],
       isSplitTurn: false,
@@ -6574,6 +6684,65 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     });
   }
 
+  private releaseCompactedEntries(checkpoint: ContextCompactionRecord): void {
+    const boundary = this.fullEntries.findIndex((entry) => entry.id === checkpoint.throughMessageId);
+    if (boundary < 0 && this.leadingCheckpoint?.throughMessageId !== checkpoint.throughMessageId) return;
+    for (let index = 0; index <= boundary; index++) {
+      this.compactedEntryIds.add(this.fullEntries[index].id);
+    }
+    this.fullEntries = this.fullEntries.slice(boundary + 1).map((entry, seq) => ({
+      ...entry,
+      seq,
+      parentId: seq === 0 ? checkpoint.id : entry.parentId,
+    }));
+    this.leadingCheckpoint = { id: checkpoint.id, throughMessageId: checkpoint.throughMessageId };
+  }
+
+  private async releaseConfirmedDelegationRows(): Promise<void> {
+    if (this.archivedDelegationLoads.size > 0) return;
+    const candidates = this.transcriptHistory.filter(
+      (row) => row.parentToolCallId && row.agentName && !this.releasedDelegationRowIds.has(row.id),
+    );
+    if (candidates.length === 0) return;
+
+    // Confirmation is best effort. A slow or unavailable host must not hold
+    // up the newly persisted checkpoint or discard rows queued by the outbox.
+    const deadline = Date.now() + 2_000;
+    const confirmed = new Set<UiMessage>();
+    for (let offset = 0; offset < candidates.length; offset += 256) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || this.disposed) break;
+      const batch = candidates.slice(offset, offset + 256);
+      const response = await this.host.call<{ persistedIds: string[] }>(
+        "session.confirmDelegationRows",
+        {
+          id: this.sessionId,
+          rows: batch.map(({ id, parentToolCallId, agentName }) => ({ id, parentToolCallId, agentName })),
+        },
+        remaining,
+      ).catch(() => undefined);
+      if (!response?.persistedIds) break;
+      const ids = new Set(response.persistedIds);
+      for (const row of batch) {
+        if (ids.has(row.id)) confirmed.add(row);
+      }
+    }
+
+    if (this.disposed || this.archivedDelegationLoads.size > 0 || confirmed.size === 0) return;
+    const parentToolCallIds = new Set<string>();
+    this.transcriptHistory = this.transcriptHistory.map((row) => {
+      if (!row.parentToolCallId || !confirmed.has(row)) return row;
+      parentToolCallIds.add(row.parentToolCallId);
+      this.releasedDelegationRowIds.add(row.id);
+      // Keep the row's position when the outbox still owns an earlier row.
+      return {
+        id: row.id, role: row.role, status: row.status, content: "",
+        createdAt: row.createdAt, parentToolCallId: row.parentToolCallId, agentName: row.agentName,
+      };
+    });
+    this.delegationChains.markArchivedReadsPending(parentToolCallIds);
+  }
+
   private async persistCheckpoint(
     checkpoint: ContextCompactionRecord,
     reason: ContextCompactionReason,
@@ -6602,6 +6771,8 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     }
 
     this.activeCompaction = checkpoint;
+    this.releaseCompactedEntries(checkpoint);
+    await this.releaseConfirmedDelegationRows();
     // A new window means both reminders are available again, matching Codex
     // resetting its `claim_*` flags when the context window turns over.
     this.contextReminderClaimed = false;
@@ -6685,7 +6856,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       this.emitCompactionFailure(reason, undefined, failureMessage);
       return false;
     }
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       this.emitCompactionFailure(
         reason,
@@ -6886,7 +7057,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       };
     }
 
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       return {
         ok: false,
@@ -6930,7 +7101,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     budget: ContextBudget,
     preparation: ShapedPreparation,
   ): CheckpointBuild {
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.lastModelEntryId();
     if (!throughMessageId) {
       return {
         ok: false,

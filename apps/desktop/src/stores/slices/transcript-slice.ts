@@ -1,21 +1,21 @@
 import i18n from "i18next";
-import type {
-  UiMessage,
-} from "@pi-desktop/shared";
+import { contextCompactionMark, type UiMessage } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { resolveComposerSmartStop } from "../../lib/composer-smart-stop";
 import {
   clearSessionPermissions,
   sessionPermissions,
 } from "../../lib/pending-permissions";
-import {
-  mergeLiveSessionMessages,
-} from "../../lib/session-transcript";
 import { optimisticUserMessage } from "../../lib/session-transcript";
 import { withReviewChangeState } from "../../lib/workspace-review";
 import { settleStoppedAssistantMetrics } from "../../lib/context-usage";
 import type { AppState } from "../app-state";
-import type { SessionRuntime } from "../runtime/session-runtime";
+import {
+  SESSION_TRANSCRIPT_CONTENT_LIMIT,
+  SESSION_TRANSCRIPT_PAGE_SIZE,
+  type SessionRuntime,
+} from "../runtime/session-runtime";
+import { recordPaneTranscript } from "../../lib/session-panes";
 import { prepareTranscriptAction } from "../runtime/transcript-action";
 import type { StoreAccess } from "./types";
 
@@ -51,6 +51,67 @@ export function createTranscriptSlice({
   | "rollbackWorkspaceChange"
   | "abort"
 > {
+  const historyMutations = new Map<string, Promise<void>>();
+
+  const isRunning = (state: AppState, sessionId: string) =>
+    state.runningSessions[sessionId] || (state.activeSessionId === sessionId && state.isRunning);
+
+  function localEditableSession(sessionId: string): boolean {
+    const session = get().sessions.find((entry) => entry.id === sessionId);
+    return session?.source !== "pi-native" && !sessionId.startsWith("native-pi:") &&
+      !sessionId.startsWith("remote:");
+  }
+
+  async function refreshHistoryWindow(sessionId: string): Promise<void> {
+    const previousTurn = get().latestTurnResults[sessionId];
+    const { session } = await api.getSession(sessionId, {
+      messageLimit: SESSION_TRANSCRIPT_PAGE_SIZE,
+      contentLimit: SESSION_TRANSCRIPT_CONTENT_LIMIT,
+    });
+    if (!session || isRunning(get(), sessionId) || get().latestTurnResults[sessionId] !== previousTurn) return;
+    const window = {
+      messageStart: session.messageStart ?? 0,
+      hasMoreBefore: session.hasMoreBefore === true,
+      contentLimited: true,
+    };
+    const messages = session.messages;
+    const compactions = (session.compactions ?? (session.compaction ? [session.compaction] : []))
+      .map((record) => ({ ...contextCompactionMark(record), summary: record.summary }));
+    runtime.cacheSessionTranscript(sessionId, messages, window);
+    set((state) => ({
+      ...recordPaneTranscript({
+        retainedSessionIds: state.retainedSessionIds,
+        retainedTranscripts: state.retainedTranscripts,
+      }, sessionId, messages),
+      ...(state.activeSessionId === sessionId ? { messages } : {}),
+      sessionHistory: { ...state.sessionHistory, [sessionId]: window },
+      sessionCompactions: { ...state.sessionCompactions, [sessionId]: compactions },
+      transcriptViews: withoutRecordKey(state.transcriptViews, sessionId),
+    }));
+  }
+
+  function runHistoryMutation(sessionId: string, mutate: () => Promise<unknown>): Promise<void> {
+    const previous = historyMutations.get(sessionId) ?? Promise.resolve();
+    const operation = previous.then(async () => {
+      const current = get();
+      if (current.activeSessionId !== sessionId || isRunning(current, sessionId) || !localEditableSession(sessionId)) return;
+      try {
+        await mutate();
+        // Issue a fresh read: a pending pre-rewrite detail request carries old offsets.
+        await refreshHistoryWindow(sessionId);
+        if (get().activeSessionId === sessionId) set({ error: null, errorCode: null });
+      } catch (error) {
+        if (get().activeSessionId === sessionId) {
+          set({ error: error instanceof Error ? error.message : String(error), errorCode: (error as { code?: string })?.code ?? null });
+        }
+      }
+    });
+    historyMutations.set(sessionId, operation);
+    return operation.finally(() => {
+      if (historyMutations.get(sessionId) === operation) historyMutations.delete(sessionId);
+    });
+  }
+
   return {
     compactContext: async () => {
       const state = get();
@@ -288,111 +349,25 @@ export function createTranscriptSlice({
     clearError: () => set({ error: null, errorCode: null, errorRetriable: null }),
 
     activateMessageRevision: async (rootUserId, revisionIndex) => {
-      let state = get();
-      if (state.isRunning) return;
+      const state = get();
       const sessionId = state.activeSessionId;
       if (!sessionId) return;
-      if (state.sessionHistory[sessionId]?.hasMoreBefore) {
-        const fullMessages = await runtime.loadFullSessionMessages(sessionId);
-        if (!fullMessages || get().activeSessionId !== sessionId) return;
-        set((current) =>
-          current.activeSessionId === sessionId
-            ? {
-                messages: fullMessages,
-                sessionHistory: {
-                  ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
-                },
-              }
-            : {},
-        );
-        state = get();
-      }
-      const rootIndex = state.messages.findIndex((message) => message.id === rootUserId);
-      if (rootIndex < 0) return;
-      const root = state.messages[rootIndex];
-      const revisionFamilyId = root.revisionRootId || root.id;
-      const prefix = state.messages.slice(0, rootIndex);
-      try {
-        const result = await api.activateSessionRevision({
-          sessionId,
-          rootUserId: revisionFamilyId,
-          revisionIndex,
-          prefix,
-        });
-        set((current) => ({
-          messages:
-            current.activeSessionId === sessionId
-              ? result.messages ?? prefix
-              : current.messages,
-          sessionHistory:
-            current.activeSessionId === sessionId
-              ? {
-                  ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
-                }
-              : current.sessionHistory,
-          error: null,
-          errorCode: null,
-        }));
-      } catch (error) {
-        set({
-          error: error instanceof Error ? error.message : String(error),
-          errorCode: (error as { code?: string })?.code ?? null,
-        });
-      }
+      const root = (state.transcriptViews[sessionId]?.messages ?? state.messages)
+        .find((message) => message.id === rootUserId);
+      if (!root) return;
+      await runHistoryMutation(sessionId, () => api.activateSessionRevision({
+        sessionId,
+        rootUserId: root.revisionRootId || root.id,
+        revisionIndex,
+        requireCanonicalPrefix: true,
+        returnMessages: false,
+      }));
     },
 
     deleteMessage: async (messageId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId || get().isRunning) return;
-      const fullMessages = await runtime.loadFullSessionMessages(sessionId);
-      if (!fullMessages || get().activeSessionId !== sessionId) return;
-      set((current) =>
-        current.activeSessionId === sessionId
-          ? {
-              messages: fullMessages,
-              sessionHistory: {
-                ...current.sessionHistory,
-                [sessionId]: { messageStart: 0, hasMoreBefore: false },
-              },
-            }
-          : {},
-      );
-      const state = get();
-      const index = state.messages.findIndex((message) => message.id === messageId);
-      if (index < 0) return;
-      const target = state.messages[index];
-      let end = index + 1;
-      if (target.role === "user") {
-        while (
-          end < state.messages.length &&
-          state.messages[end].role !== "user"
-        ) {
-          end += 1;
-        }
-      }
-      const previous = state.messages;
-      const next = [...previous.slice(0, index), ...previous.slice(end)];
-      const fullWindow = { messageStart: 0, hasMoreBefore: false };
-      runtime.cacheSessionTranscript(sessionId, next, fullWindow);
-      set((current) => ({
-        messages: next,
-        sessionHistory: { ...current.sessionHistory, [sessionId]: fullWindow },
-        error: null,
-        errorCode: null,
-      }));
-      try {
-        await api.replaceSessionMessages(sessionId, next);
-      } catch (error) {
-        runtime.cacheSessionTranscript(sessionId, previous, fullWindow);
-        set((current) => ({
-          messages:
-            current.activeSessionId === sessionId ? previous : current.messages,
-          error: error instanceof Error ? error.message : String(error),
-          errorCode: (error as { code?: string })?.code ?? null,
-        }));
-      }
+      if (!sessionId) return;
+      await runHistoryMutation(sessionId, () => api.deleteSessionMessage({ sessionId, messageId }));
     },
 
     rollbackWorkspaceChange: async (messageId, snapshotId) => {
@@ -439,7 +414,7 @@ export function createTranscriptSlice({
       const stateBeforeAbort = get();
       const sessionId = stateBeforeAbort.activeSessionId;
       if (!sessionId) return;
-      if (stateBeforeAbort.sessions.find((session) => session.id === sessionId)?.source === "pi-native") {
+      if (!localEditableSession(sessionId)) {
         await api.abort(sessionId);
         runtime.submittedComposerDrafts.delete(sessionId);
         // Bypass in-flight pre-abort detail reads; request settled source state.
@@ -454,20 +429,22 @@ export function createTranscriptSlice({
         return;
       }
       const submittedDraft = runtime.submittedComposerDrafts.get(sessionId);
-      const preserveSteering = stateBeforeAbort.messages
+      const pendingUser = stateBeforeAbort.messages
         .slice(submittedDraft?.messageCountBeforeSend ?? 0)
-        .findLast((message) => message.role === "user")?.steering;
+        .findLast((message) => message.role === "user");
       const stoppedAtMs = Date.now();
+      let createdAbortResolution: Promise<boolean> | undefined;
       if (submittedDraft && !submittedDraft.abortResolution) {
-        submittedDraft.abortResolution = new Promise<boolean>((resolve) => {
+        createdAbortResolution = new Promise<boolean>((resolve) => {
           submittedDraft.resolveAbort = resolve;
         });
+        submittedDraft.abortResolution = createdAbortResolution;
       }
       const pendingForSession = sessionPermissions(
         stateBeforeAbort.pendingPermissions,
         sessionId,
       );
-      await Promise.allSettled([
+      const [aborted] = await Promise.allSettled([
         api.abort(sessionId),
         ...pendingForSession.map((permission) =>
           api.resolvePermission({
@@ -476,69 +453,79 @@ export function createTranscriptSlice({
           }),
         ),
       ]);
+      if (aborted.status === "rejected") {
+        if (createdAbortResolution && submittedDraft?.abortResolution === createdAbortResolution) {
+          submittedDraft.resolveAbort?.(false);
+          delete submittedDraft.abortResolution;
+          delete submittedDraft.resolveAbort;
+        }
+        throw aborted.reason;
+      }
       set((current) => ({
         pendingPermissions: clearSessionPermissions(
           current.pendingPermissions,
           sessionId,
         ),
       }));
+      const belongsToStoppedPrompt = () => {
+        const current = get();
+        const currentSubmission = runtime.submittedComposerDrafts.get(sessionId);
+        const messages = current.activeSessionId === sessionId
+          ? current.messages
+          : runtime.sessionTranscriptCache.get(sessionId) ?? current.retainedTranscripts[sessionId] ?? [];
+        return (!currentSubmission || currentSubmission === submittedDraft) &&
+          messages.findLast((message) => message.role === "user")?.id === pendingUser?.id;
+      };
       const state = get();
-      if (state.activeSessionId !== sessionId) {
-        submittedDraft?.resolveAbort?.(false);
-        runtime.submittedComposerDrafts.delete(sessionId);
-        set((current) => ({
-          runningSessions: { ...current.runningSessions, [sessionId]: false },
-        }));
-        return;
-      }
-      const smartStop = preserveSteering
-        ? { kind: "settle" as const }
-        : resolveComposerSmartStop(state.messages, submittedDraft);
-      if (smartStop.kind === "restore") {
-        const fullMessages = await runtime.loadFullSessionMessages(sessionId);
-        if (!fullMessages || get().activeSessionId !== sessionId) {
-          submittedDraft?.resolveAbort?.(false);
-          runtime.submittedComposerDrafts.delete(sessionId);
-          return;
-        }
-        const merged = mergeLiveSessionMessages(fullMessages, get().messages);
-        const fullStop = resolveComposerSmartStop(merged, submittedDraft);
-        if (fullStop.kind === "restore") {
-          runtime.submittedComposerDrafts.delete(sessionId);
-          submittedDraft?.resolveAbort?.(true);
-          const fullWindow = { messageStart: 0, hasMoreBefore: false };
-          runtime.cacheSessionTranscript(sessionId, fullStop.kept, fullWindow);
-          set((current) => ({
-            messages: fullStop.kept,
-            sessionHistory: { ...current.sessionHistory, [sessionId]: fullWindow },
-            composerPrefill: { ...fullStop.draft, sessionId },
-            isRunning: false,
-            runningSessions: { ...current.runningSessions, [sessionId]: false },
-          }));
-          if (fullStop.kept.length < merged.length) {
-            try {
-              await api.replaceSessionMessages(sessionId, fullStop.kept);
-            } catch {
-              // Best effort — the local transcript already reflects the undo.
-            }
-          }
-          void flushPendingSessionConfiguration(sessionId);
-          return;
-        }
-        set((current) =>
-          current.activeSessionId === sessionId
-            ? {
-                messages: merged,
-                sessionHistory: {
-                  ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
-                },
+      const smartStop = state.activeSessionId === sessionId && !pendingUser?.steering
+        ? resolveComposerSmartStop(state.messages, submittedDraft)
+        : { kind: "settle" as const };
+      let retainSubmittedDraft = false;
+      if (smartStop.kind === "restore" && pendingUser && belongsToStoppedPrompt()) {
+        try {
+          const result = await api.retractPendingSessionPrompt({
+            sessionId,
+            userMessageId: pendingUser.id,
+            turnId: aborted.value?.turnId,
+          });
+          if (result.retracted) {
+            submittedDraft?.resolveAbort?.(true);
+            if (belongsToStoppedPrompt()) {
+              set((state) => ({
+                composerPrefill: { ...smartStop.draft, sessionId },
+                runningSessions: { ...state.runningSessions, [sessionId]: false },
+                ...(state.activeSessionId === sessionId ? { isRunning: false } : {}),
+              }));
+              try {
+                await refreshHistoryWindow(sessionId);
+              } catch (error) {
+                if (get().activeSessionId === sessionId) {
+                  set({ error: error instanceof Error ? error.message : String(error) });
+                }
               }
-            : {},
-        );
+            }
+            if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) {
+              runtime.submittedComposerDrafts.delete(sessionId);
+            }
+            void flushPendingSessionConfiguration(sessionId);
+            return;
+          }
+          retainSubmittedDraft = true;
+        } catch (error) {
+          retainSubmittedDraft = true;
+          if (get().activeSessionId === sessionId) {
+            set({ error: error instanceof Error ? error.message : String(error) });
+          }
+        }
       }
       submittedDraft?.resolveAbort?.(false);
-      runtime.submittedComposerDrafts.delete(sessionId);
+      if (retainSubmittedDraft && submittedDraft && !runtime.submittedComposerDrafts.has(sessionId)) {
+        runtime.submittedComposerDrafts.set(sessionId, submittedDraft);
+      }
+      if (!belongsToStoppedPrompt()) return;
+      if (!retainSubmittedDraft && runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) {
+        runtime.submittedComposerDrafts.delete(sessionId);
+      }
       const stoppedRows = (rows: UiMessage[]) =>
         rows.map((message) => {
           if (message.role === "assistant" && message.status === "streaming") {
@@ -563,7 +550,7 @@ export function createTranscriptSlice({
           current.activeSessionId === sessionId
             ? stoppedRows(current.messages)
             : current.messages,
-        isRunning: false,
+        isRunning: current.activeSessionId === sessionId ? false : current.isRunning,
         runningSessions: { ...current.runningSessions, [sessionId]: false },
       }));
       void flushPendingSessionConfiguration(sessionId);

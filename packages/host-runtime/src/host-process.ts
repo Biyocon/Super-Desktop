@@ -1,10 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { constants as bufferConstants } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
   ErrorCodes,
   MAX_HOST_STDIN_LINE_BYTES,
   PROTOCOL_VERSION,
   readNdjsonLines,
+  type NdjsonFrameError,
   rpcTimeoutMs,
   stripProxyEnv,
 } from "@pi-desktop/shared";
@@ -31,6 +33,8 @@ export type HostProcessOptions = {
   binaryPath: string;
   /** Data directory handed to host-core as `PI_DESKTOP_DATA_DIR`. */
   dataDir: string;
+  /** Override the native string ceiling for an embedding with a lower limit. */
+  maxResponseLineCodeUnits?: number;
   /**
    * Extra environment for the child. The inherited environment is copied with
    * proxy variables stripped first, so host-core never sees proxy credentials
@@ -57,6 +61,13 @@ function isHostOverloaded(error: unknown): boolean {
     candidate?.errorCode === ErrorCodes.HOST_OVERLOADED ||
     candidate?.data?.errorCode === ErrorCodes.HOST_OVERLOADED
   );
+}
+
+function responseIdFromPrefix(prefix: string): string | undefined {
+  // Rust serializes jsonrpc and id before the response body. Restrict
+  // correlation to this envelope so nested transcript IDs cannot match.
+  const header = /^\{"jsonrpc":"2\.0","id":"([0-9a-f-]{36})",/;
+  return header.exec(prefix)?.[1];
 }
 
 /**
@@ -139,9 +150,10 @@ export class HostProcess {
       if (this.exitObserved) this.cleanupProcessListeners();
     });
 
-    this.stdoutReader = readNdjsonLines(this.child.stdout, (line) =>
-      this.onLine(line),
-    );
+    this.stdoutReader = readNdjsonLines(this.child.stdout, (line) => this.onLine(line), {
+      maxLineCodeUnits: options.maxResponseLineCodeUnits ?? bufferConstants.MAX_STRING_LENGTH,
+      onFrameError: (failure) => this.onResponseFrameError(failure),
+    });
   }
 
   private closeTransport(error: Error) {
@@ -218,6 +230,24 @@ export class HostProcess {
     if (this.closed) return () => undefined;
     this.exitHandlers.add(handler);
     return () => this.exitHandlers.delete(handler);
+  }
+
+  private onResponseFrameError({ kind, prefix, observedCodeUnits, limitCodeUnits }: NdjsonFrameError) {
+    const id = responseIdFromPrefix(prefix);
+    const pending = id && this.pending.get(id);
+    const exceeded = kind === "limit";
+    const message = exceeded
+      ? "Host response exceeds the JavaScript string length limit"
+      : "Host response line could not be assembled";
+    if (id && pending) {
+      const errorCode = exceeded ? ErrorCodes.LIMIT_EXCEEDED : ErrorCodes.INTERNAL;
+      pending.reject(Object.assign(new Error(message), {
+        code: exceeded ? 1002 : 1000,
+        errorCode,
+        data: { errorCode, scope: "host-response", observedCodeUnits, limitCodeUnits },
+      }));
+    }
+    console.warn(`[RPC] ${message} (${observedCodeUnits} UTF-16 code units observed, limit ${limitCodeUnits})`);
   }
 
   private onLine(line: string) {

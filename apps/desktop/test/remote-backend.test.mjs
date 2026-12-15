@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
 
-const { IPC } = await import("@pi-desktop/shared");
+const { ErrorCodes, IPC } = await import("@pi-desktop/shared");
 const { makeRemoteApprovalRequestId, makeRemoteSessionId } = await import(
   "../electron/main/remote/backend-router.ts"
 );
@@ -350,6 +350,19 @@ test("sessionRename / sessionDelete forward positional args", async () => {
   assert.deepEqual(client.calls[0].params, { sessionId: HOST_SESSION_ID, title: "New title" });
   await backend.invoke(IPC.invoke.sessionDelete, [REMOTE_SESSION_ID]);
   assert.deepEqual(client.calls[1].params, { sessionId: HOST_SESSION_ID });
+});
+
+test("sessionDelete presents a remote running-turn conflict as agent busy", async () => {
+  const conflict = Object.assign(new Error("the session has an active turn"), {
+    code: ErrorCodes.CONFLICT,
+  });
+  const { backend } = makeBackend({
+    "session/delete": () => { throw conflict; },
+  });
+  await assert.rejects(
+    backend.invoke(IPC.invoke.sessionDelete, [REMOTE_SESSION_ID]),
+    { errorCode: ErrorCodes.AGENT_BUSY, cause: conflict },
+  );
 });
 
 test("toolResolvePermission decodes the encoded requestId back to the host approval id", async () => {

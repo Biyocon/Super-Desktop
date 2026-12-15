@@ -58,6 +58,56 @@ export function createSessionCoordination({
    */
   const pendingAbortReasons = new Map<string, TurnEndReason>();
 
+  // The sidecar can deliver callbacks after a durable turn has settled.
+  const startedTranscriptTurns = new Map<string, Set<string>>();
+  const rewrittenTranscriptTurns = new Map<string, Set<string>>();
+  const transcriptRewrites = new Map<string, Array<() => void>>();
+
+  function recordTurnStart(sessionId: string, turnId: string): void {
+    const turns = startedTranscriptTurns.get(sessionId) ?? new Set<string>();
+    turns.add(turnId);
+    startedTranscriptTurns.set(sessionId, turns);
+  }
+
+  function dispatchTranscriptEvent(envelope: AgentEventEnvelope, deliver: () => void): void {
+    const { sessionId } = envelope;
+    const turnId = envelope.turnId || activeTurns.get(sessionId);
+    const invalidated = rewrittenTranscriptTurns.get(sessionId);
+    // Manual compaction also emits on an idle session, where no turn owns it.
+    const manualCompactionEvent = !turnId &&
+      (envelope.event.type === "compaction_start" || envelope.event.type === "compaction_end");
+    if (invalidated && (turnId ? invalidated.has(turnId) : !manualCompactionEvent)) return;
+    const pending = transcriptRewrites.get(sessionId);
+    if (pending) pending.push(deliver);
+    else deliver();
+  }
+
+  function beginTranscriptRewrite(sessionId: string) {
+    if (transcriptRewrites.has(sessionId)) throw new Error("Transcript rewrite already in progress");
+    const pending: Array<() => void> = [];
+    transcriptRewrites.set(sessionId, pending);
+    return {
+      commit() {
+        if (transcriptRewrites.get(sessionId) !== pending) return;
+        transcriptRewrites.delete(sessionId);
+        const invalidated = rewrittenTranscriptTurns.get(sessionId) ?? new Set<string>();
+        for (const turn of startedTranscriptTurns.get(sessionId) ?? []) invalidated.add(turn);
+        rewrittenTranscriptTurns.set(sessionId, invalidated);
+        startedTranscriptTurns.delete(sessionId);
+      },
+      rollback() {
+        if (transcriptRewrites.get(sessionId) !== pending) return [];
+        transcriptRewrites.delete(sessionId);
+        return pending;
+      },
+    };
+  }
+
+  function forgetTranscriptRewriteHistory(sessionId: string): void {
+    startedTranscriptTurns.delete(sessionId);
+    rewrittenTranscriptTurns.delete(sessionId);
+  }
+
   async function acquireSessionOperation(sessionId: string): Promise<() => void> {
     const id = sessionId.trim();
     const previous = sessionOperationTails.get(id) ?? Promise.resolve();
@@ -253,6 +303,10 @@ export function createSessionCoordination({
     turnFinalizations,
     pendingAbortReasons,
     acquireSessionOperation,
+    recordTurnStart,
+    beginTranscriptRewrite,
+    dispatchTranscriptEvent,
+    forgetTranscriptRewriteHistory,
     addActiveTurnUsage,
     activeToolCallKey,
     planSubmissionTurnKey,

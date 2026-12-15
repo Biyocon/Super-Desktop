@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { posixFixtureArgs } from "./helpers/posix-fixture.mjs";
+import { requiresPosix } from "./helpers/posix-fixture.mjs";
 
 // Both scripts are plain bash / node CLI tools with no dependencies, so these
 // tests drive them through a fake PATH and a temporary bundle fixture instead of
@@ -132,7 +132,7 @@ exit 0`,
 }
 
 function runDiagnostics(bin, { args = [], env = {} } = {}) {
-  return spawnSync("bash", posixFixtureArgs(diagnosticsScript, bin, args, ["uname"]), {
+  return spawnSync("bash", [diagnosticsScript, ...args], {
     encoding: "utf8",
     env: { ...BASE_ENV, PATH: `${bin}${delimiter}${process.env.PATH}`, ...env },
   });
@@ -240,7 +240,7 @@ async function writeBundleFixture(release) {
   return app;
 }
 
-test("diagnostics report an available Developer ID identity", async (t) => {
+test("diagnostics report an available Developer ID identity", requiresPosix, async (t) => {
   const root = await tempRoot(t, "pi-desktop-signing-diagnostics-");
   const bin = join(root, "bin");
   await writeDiagnosticsShims(bin, { identities: MATCHING_IDENTITY });
@@ -263,7 +263,7 @@ test("diagnostics report an available Developer ID identity", async (t) => {
   assert.doesNotMatch(result.stdout, /is not available/);
 });
 
-test("diagnostics fail closed when --require-identity finds no identity", async (t) => {
+test("diagnostics fail closed when --require-identity finds no identity", requiresPosix, async (t) => {
   const root = await tempRoot(t, "pi-desktop-signing-required-");
   const bin = join(root, "bin");
   await writeDiagnosticsShims(bin, { identities: NO_IDENTITIES });
@@ -280,7 +280,7 @@ test("diagnostics fail closed when --require-identity finds no identity", async 
   );
 });
 
-test("diagnostics treat a missing identity as a warning by default", async (t) => {
+test("diagnostics treat a missing identity as a warning by default", requiresPosix, async (t) => {
   const root = await tempRoot(t, "pi-desktop-signing-optional-");
   const bin = join(root, "bin");
   await writeDiagnosticsShims(bin, { identities: NO_IDENTITIES });
@@ -297,7 +297,7 @@ test("diagnostics treat a missing identity as a warning by default", async (t) =
   assert.doesNotMatch(result.stdout, /Developer ID identity available/);
 });
 
-test("diagnostics refuse to run off macOS", async (t) => {
+test("diagnostics refuse to run off macOS", requiresPosix, async (t) => {
   const root = await tempRoot(t, "pi-desktop-signing-linux-");
   const bin = join(root, "bin");
   await writeDiagnosticsShims(bin, { unameSystem: "Linux" });
@@ -308,7 +308,7 @@ test("diagnostics refuse to run off macOS", async (t) => {
   assert.match(result.stderr, /must run on macOS/);
 });
 
-test("diagnostics never echo signing secrets", async (t) => {
+test("diagnostics never echo signing secrets", requiresPosix, async (t) => {
   const root = await tempRoot(t, "pi-desktop-signing-redaction-");
   const bin = join(root, "bin");
   await writeDiagnosticsShims(bin, { leaky: true });
@@ -355,7 +355,6 @@ test("inventory counts the signing payload of a release directory", async (t) =>
     /^mach-o: 3 \(dylib: 1, node: 1, framework binaries: 1\)$/m,
   );
   assert.match(result.stdout, /^bundles: frameworks=1 nested-apps=1$/m);
-  assert.match(result.stdout, /^executables: script=1 mach-o=3$/m);
   assert.match(result.stdout, /^binary-resources: 1$/m);
   assert.match(
     result.stdout,
@@ -383,8 +382,11 @@ test("inventory counts the signing payload of a release directory", async (t) =>
   assert.equal(json.nodeModules, 1);
   assert.equal(json.frameworks, 1);
   assert.equal(json.nestedApps, 1);
-  assert.equal(json.executableScripts, 1);
-  assert.equal(json.executableMachO, 3);
+  await t.test("inventory counts POSIX executable file modes", requiresPosix, () => {
+    assert.match(result.stdout, /^executables: script=1 mach-o=3$/m);
+    assert.equal(json.executableScripts, 1);
+    assert.equal(json.executableMachO, 3);
+  });
   assert.equal(json.machOOutsideFramework, 2);
   assert.equal(json.binaryResources, 1);
   assert.equal(json.signingCandidates, 5);

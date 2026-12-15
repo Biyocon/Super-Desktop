@@ -5738,7 +5738,8 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
         }),
       }),
     );
-    expect((runtime as any).fullEntries).toHaveLength(2);
+    expect((runtime as any).fullEntries).toHaveLength(0);
+    expect((runtime as any).lastModelEntryId()).toBe("recent-user");
     expect((runtime as any).agent.state.messages.filter((message: any) => message.role !== "system")[0]).toEqual(
       expect.objectContaining({ role: "compactionSummary" }),
     );
@@ -6279,6 +6280,69 @@ describe("DesktopAgentRuntime inline context compaction", () => {
           : overBudget()) as never,
     );
   }
+
+  it("releases saved context and restores an archived row after an earlier unconfirmed row", async () => {
+    const task: UiMessage = {
+      ...history[0], id: "task-row", role: "tool", content: "parent task result",
+      toolName: "Task", toolCallId: "task-call", toolArgs: { agent: "explorer", task: "Inspect the fixture" },
+      toolStatus: "success",
+      toolResult: { details: { delegationId: "delegation-id", status: "completed" } },
+    };
+    const pending: UiMessage = {
+      ...history[0], id: "unsaved-row", role: "user", content: "earlier unconfirmed input",
+      parentToolCallId: "task-call", agentName: "explorer",
+    };
+    const saved: UiMessage = {
+      ...history[1], id: "saved-row", role: "tool", content: "",
+      parentToolCallId: "task-call", agentName: "explorer",
+      toolName: "Read", toolCallId: "saved-row", toolArgs: { path: "fixture.txt" },
+      toolResult: { text: "first line\nsecond line" },
+    };
+    const host = { call: vi.fn(async (method: string) => {
+      if (method === "session.confirmDelegationRows") return { persistedIds: [saved.id] };
+      if (method === "session.restoreContext") return { messages: [saved], nextCursor: null };
+      return { ok: true };
+    }).mockRejectedValueOnce(new Error("checkpoint write failed")) };
+    const runtime = createRuntime({ host, history: [history[0], task, pending, saved, history[1]] });
+    const internals = runtime as any;
+    const checkpoint = {
+      id: "checkpoint", summary: SUMMARY, throughMessageId: history[1].id,
+      tokensBefore: 100, createdAt: history[1].createdAt,
+    };
+
+    await expect(internals.persistCheckpoint(checkpoint, "manual", false, false)).resolves.toBe("failed");
+    expect(internals.fullEntries.some((entry: any) => entry.id === history[0].id)).toBe(true);
+    expect(internals.transcriptHistory).toContain(saved);
+    expect(host.call).toHaveBeenCalledTimes(1);
+
+    await expect(internals.persistCheckpoint(checkpoint, "manual", false, false)).resolves.toBe("persisted");
+    expect(internals.fullEntries).toEqual([]);
+    expect(internals.lastModelEntryId()).toBe(checkpoint.throughMessageId);
+    expect(internals.liveSessionContext().messages).toEqual([
+      expect.objectContaining({ role: "compactionSummary", summary: SUMMARY }),
+    ]);
+    expect(host.call).toHaveBeenCalledWith(
+      "session.confirmDelegationRows",
+      { id: "session-1", rows: [
+        { id: pending.id, parentToolCallId: "task-call", agentName: "explorer" },
+        { id: saved.id, parentToolCallId: "task-call", agentName: "explorer" },
+      ] },
+      expect.any(Number),
+    );
+    expect(internals.transcriptHistory).toContain(pending);
+    expect(internals.transcriptHistory.find((row: UiMessage) => row.id === saved.id)?.toolResult).toBeUndefined();
+
+    const chain = internals.delegationChains.lookup("delegation-id");
+    expect(chain).toMatchObject({ archivedReadsPending: true, readLineCount: 2 });
+    await internals.restoreArchivedDelegation(chain, internals.turnEpoch);
+    expect(internals.transcriptHistory.slice(1)).toEqual([pending, saved]);
+    expect(internals.delegationChains.lookup("delegation-id")).toMatchObject({
+      archivedReadsPending: false, readLineCount: 2,
+    });
+    internals.appendLiveEntry(history[0].id, { role: "user", content: "old event replay", timestamp: 0 });
+    expect(internals.fullEntries).toEqual([]);
+    await runtime.dispose();
+  });
 
   it("compacts at the turn boundary rather than ahead of it", async () => {
     const host = { call: vi.fn().mockResolvedValue(undefined) };

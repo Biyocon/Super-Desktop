@@ -321,14 +321,12 @@ globalThis.providerApiStyleProbe = async () => {
       const codexAccount = { ...fixture("openai_codex_responses"), id: "codex-account", name: "OpenAI OAuth", vendorKey: "openai-codex", type: "native", protocol: "openai", authKind: "oauth" } satisfies ProviderPublic;
       let savedCodexAccount: VendorAccountForm | undefined;
       flushSync(() => root.render(<I18nextProvider i18n={i18n}><VendorAccountDialog provider={codexAccount} initialName={codexAccount.name} onClose={() => { closes++; }} onSave={(form) => { savedCodexAccount = structuredClone(form); }} saving={false} /></I18nextProvider>));
-      const accountAdvanced = document.querySelector<HTMLButtonElement>(".provider-chosen-advanced-toggle");
-      if (accountAdvanced?.getAttribute("aria-expanded") === "false") click(accountAdvanced);
-      await pause(650);
+      const accountAdvanced = () => document.querySelector<HTMLButtonElement>(".provider-chosen-advanced-toggle");
+      await until(accountAdvanced, "Codex Advanced disclosure");
       // The account editor opens straight on the model panel (D625): the
       // per-model controls sit behind the row's own Advanced disclosure.
       assert(!document.querySelector(".provider-models-summary"), `${locale}: the chosen-models summary is gone from the account dialog`);
-      await frame();
-      const advancedToggle = document.querySelector<HTMLButtonElement>(".provider-chosen-advanced-toggle");
+      const advancedToggle = accountAdvanced();
       assert(advancedToggle?.getAttribute("aria-expanded") === "false", `${locale}: a model opened its advanced settings on its own`);
       click(advancedToggle);
       await frame();

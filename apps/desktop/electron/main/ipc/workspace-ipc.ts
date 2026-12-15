@@ -50,6 +50,7 @@ import type { Logger } from "../logger";
 import type { ClipboardHistory } from "../clipboard-history";
 import type { PluginRuntime } from "../plugin-runtime";
 import type { IpcRegistrar } from "./types";
+import type { ManualCompactionGuard } from "./manual-compaction-guard";
 
 type WorkspaceRecord = { path: string; name: string };
 
@@ -77,6 +78,7 @@ export type WorkspaceIpcDependencies = {
   getMainWindow: () => Electron.BrowserWindow | null;
   getHost: () => HostProcess | null;
   getSidecar: () => AgentSidecar | null;
+  manualCompaction: ManualCompactionGuard;
   dataDir: string;
   isDevelopmentBuild: boolean;
   plugins: PluginRuntime;
@@ -94,6 +96,7 @@ export function registerWorkspaceIpc({
   getMainWindow,
   getHost,
   getSidecar,
+  manualCompaction,
   dataDir,
   isDevelopmentBuild,
   plugins,
@@ -474,19 +477,20 @@ export function registerWorkspaceIpc({
         errorCode: ErrorCodes.INVALID_ARGUMENT,
       });
     }
-    if (!host) throw new Error("host unavailable");
+    const projectHost = host;
+    if (!projectHost) throw new Error("host unavailable");
     // Deletion only touches host records, so a project whose folder was moved
     // or deleted on disk stays deletable: deliberately no existence check.
     const projectPath = resolve(requestedPath);
-    const result = (await host.call("projects.remove", {
+    const result = (await manualCompaction.runDeletion(() => projectHost.call("projects.remove", {
       path: projectPath,
-    })) as { removed?: boolean; sessionsRemoved?: number };
+    }))) as { removed?: boolean; sessionsRemoved?: number };
     const removed = Boolean(result?.removed);
     const workspacePath = currentWorkspacePath();
     if (removed && workspacePath && resolve(workspacePath) === projectPath) {
       // Leaving the host bound to a deleted project would re-create it on boot.
       setCurrentWorkspacePath(null);
-      await host.call("workspace.clear");
+      await projectHost.call("workspace.clear");
     }
     return {
       removed,

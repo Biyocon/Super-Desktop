@@ -1,5 +1,5 @@
 import i18n from "i18next";
-import type { ProjectWorkspace } from "@pi-desktop/shared";
+import { ErrorCodes, type ProjectWorkspace } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import {
   rememberProject,
@@ -551,14 +551,23 @@ export function createProjectSlice({
     },
 
     deleteSession: async (id) => {
-      if (!id) return;
-      await api.deleteSession(id);
+      if (!id) return false;
+      try {
+        await api.deleteSession(id);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === ErrorCodes.AGENT_BUSY) {
+          get().showToast(i18n.t("nav.deleteRunningSessionBlocked"), { variant: "warning" });
+          return false;
+        }
+        throw error;
+      }
       clearLocalSessionState(
         { get, set, runtime, manualSessionTitles, withoutRecordKey },
         id,
       );
       persistCurrentSidebar(get);
       await get().refreshSessions();
+      return true;
     },
 
     setSessionSort: (sort) => {

@@ -90,13 +90,17 @@ export function useComposerImagePreview({
         const current = useAppStore.getState();
         if (!editor.isConnected || (current.activeSessionId ?? "") !== reference.sessionId ||
           (current.workspace?.path ?? null) !== openingWorkspace) return;
-        if (focused instanceof HTMLElement && focused.isConnected && (editor.contains(focused) || focused.closest(".composer-image-attachments"))) focused.focus();
-        else editor.focus();
+        const target = focused instanceof HTMLElement && focused.isConnected &&
+          (editor.contains(focused) || focused.closest(".composer-image-attachments"))
+          ? focused : editor;
+        if (target === editor || editor.contains(target)) target.focus();
         if (range && editor.contains(range.commonAncestorContainer)) {
           const selection = window.getSelection();
           selection?.removeAllRanges();
           selection?.addRange(range);
         }
+        // Restoring a contenteditable selection can focus the editor in Chromium.
+        if (target !== editor && !editor.contains(target)) target.focus();
       },
     });
   }, [editorRef]);

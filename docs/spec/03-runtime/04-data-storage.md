@@ -1,4 +1,4 @@
-# 04. Data Storage (Schema v19)
+# 04. Data Storage (Schema v20)
 
 ## 0. Ownership decision
 
@@ -249,8 +249,30 @@ Rules:
   providerId / status / error / revision fields).
 - Timestamps in files are RFC3339 wire spellings (readability); the DB index
   keeps integer ms.
-- Readers skip unknown `type` lines and a torn trailing line: new line kinds
-  need no migration, and a crash mid-append cannot poison the file.
+- Transcript readers skip unknown `type` lines and records broken by an
+  interrupted append, including a partial UTF-8 character. Later complete
+  messages and the last readable compaction checkpoint remain available after
+  the writer separates the damaged line from a new record.
+  The revision archive also skips damaged lines so earlier and later snapshots
+  can still be restored independently.
+- Host readers accept upstream `binaryStorage` v1 in message, compaction,
+  archived revision, and in-flight records. Image fields and exact result
+  mirrors are expanded before returning records. Plain and encoded rows can
+  coexist. Recovery still skips an incomplete append, while a selected
+  complete row with invalid references or an unsupported storage version
+  fails explicitly. Model restore pages account for expanded record size.
+  Reads do not rewrite the files.
+  On a profile upgrade, Host verifies a schema v19 SQLite backup before
+  stamping v20. This version prevents older Super-Desktop builds from opening
+  the upgraded profile. Startup leaves transcript files alone. On the first
+  write to a legacy transcript or revision archive, Host validates and
+  converts it through an atomic sibling-file replacement. It preserves
+  unknown records and interrupted bytes. New and rewritten files use
+  transcript schema 2. Host verifies the file generation before mutation and
+  reuses that verification during ordinary owned appends. Each encoded record
+  stores one copy of each image. Rolling back to a build that supports up to
+  v19 requires the complete pre-upgrade profile, including the transcript
+  files and SQLite database.
 - A `revision_live` line is meaningful only while its branch is the live
   transcript suffix. Three writers keep that true: `archive_live_branch`
   (revision switch) and `archive_discarded_regenerate_branch` (regenerate,
@@ -1267,7 +1289,7 @@ is the source of truth, the index is derived and self-healing.
 | plan/goal submission | host writes the exact Markdown bytes to a new unique `<workspaceRoot>/.pi/<kind>/*.md` file | insert one `plan_approvals(pending)` row with the kind, structured title/question, artifact path/hash/size, and expiry before emitting the approval request |
 | plan/goal approval | verify the immutable artifact path/hash/size | atomically resolve `plan_approvals`, update `sessions.mode` and explicit `permission_mode`, and set `execution_state = 'queued'`; reject/expiry stay in the contract mode |
 | transcript truncate / retry / edit (`session.truncateFrom`) | host-owned suffix cut: abort leftover running turn, archive discarded regenerate tail, atomic prefix rewrite (temp + rename); preserve only a checkpoint whose boundary remains | single tx via `replace_messages`: delete index rows, bulk reinsert carrying each surviving message's owning `turn_id`, reset `last_seq`; drop inflight checkpoint |
-| message delete / unanswered smart Stop (`session.replaceMessages`) | atomic transcript rewrite (temp + rename); preserve only a checkpoint whose boundary remains | single tx: delete index rows, bulk reinsert carrying each surviving message's owning `turn_id`, reset `last_seq`; smart Stop keeps its structured composer snapshot only in renderer memory |
+| message delete / unanswered smart Stop (`session.deleteMessage` / `session.retractPendingPrompt`) | atomic transcript rewrite (temp + rename); preserve only a checkpoint whose boundary remains | single tx: delete index rows, bulk reinsert carrying each surviving message's owning `turn_id`, reset `last_seq`; smart Stop keeps its structured composer snapshot only in renderer memory |
 
 | session fork (`session.fork`) | write a new transcript with remapped message/tool-call ids; copy/remap the checkpoint only when its boundary is included | single tx: clone session configuration, insert child index rows, set `last_seq`; remove child file on failure |
 | regenerate branch save | append revision line (with `revisionIndex`: a refresh line for that existing variant) | index row with `message_count` (+ `is_active` flip); a refresh only updates `message_count` |
@@ -1290,15 +1312,30 @@ sweep promotes a leftover checkpoint whose final row never landed: as
 checkpoint. A user Stop does not touch the checkpoint, because the runtime's
 own aborted final row is still on its way and removes it on arrival.
 Electron handshake awaits the outbox drain before a cold `session.get`.
-Renderer-side Stop never rewrites a transcript that has a
-started reply (spec 01 §5.3); its only rewrite is the undo of an unanswered
-prompt, computed from the full durable transcript merged with the live rows.
+For an unanswered prompt, smart Stop requests Host retraction by message and turn ID (spec 01 §5.3).
 A checkpoint is installed into the live runtime only after its append succeeds;
 therefore a failed/crashed checkpoint write leaves the previous full context or
 previous checkpoint authoritative rather than creating a memory-only state.
 An append failure after the file write leaves the transcript authoritative while
 its derived index is repaired by the next rewrite or by replaying an unindexed
 outbox message with a stale turn reference; repeated ids are deduped keep-last.
+
+Electron's pending-message and rejected-message files use the same
+`binaryStorage` v1 envelope as Host files for repeated tool images. Readers also
+accept legacy arrays. Before replay, Electron restores structured results and
+the original JSON mirror strings. Each write, including an empty queue, syncs
+a sibling temporary file before renaming it over the previous snapshot.
+Unparseable files are saved under distinct timestamped names before recovery
+starts an empty queue. If the bytes cannot be saved, or if a valid JSON file
+has an invalid record or unsupported envelope, recovery refuses the file.
+For an unclassified Host rejection, retry backoff starts at 5 seconds and
+doubles up to 60 seconds. The fifth failure moves the entry to the recovery
+archive. A pending transfer survives restart and carries an id so a retry
+cannot duplicate the archived entry. The archive retains up to 256 entries
+and removing a session clears its pending and rejected entries. Regeneration
+requires the target session's pending appends to reach Host before truncating
+history. A refusal during that drain preserves pending entries.
+
 
 The renderer never needs the whole JSONL file to open a session. Its
 `session.get` request may specify a zero-based exclusive `messageBefore`, a

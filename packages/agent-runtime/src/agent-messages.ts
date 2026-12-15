@@ -5,8 +5,8 @@
  * shape, so the conversions live here instead of being duplicated per loop.
  */
 
-import type { AgentMessage, JsonValue } from "@earendil-works/pi-agent-core";
-import type { Usage } from "@earendil-works/pi-ai";
+import { convertToLlm, type AgentMessage, type JsonValue } from "@earendil-works/pi-agent-core";
+import type { JsonObject, JsonValue as ProviderJsonValue, Usage } from "@earendil-works/pi-ai";
 import type { MessageUsage } from "@pi-desktop/shared";
 
 export function nowIso(): string {
@@ -47,6 +47,36 @@ export function toJsonObject(value: unknown): Record<string, JsonValue> {
     : {};
 }
 
+function isProviderJsonObject(value: ProviderJsonValue): value is JsonObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function orderedArgument(value: ProviderJsonValue): ProviderJsonValue {
+  if (isProviderJsonObject(value)) return orderedArguments(value);
+  return Array.isArray(value) ? value.map(orderedArgument) : value;
+}
+
+function orderedArguments(args: JsonObject): JsonObject {
+  return Object.fromEntries(
+    Object.keys(args).sort().map((key) => [key, orderedArgument(args[key]!)]),
+  );
+}
+
+/** Project live and restored tool calls with the same argument order on the wire. */
+export function convertToProviderMessages(messages: AgentMessage[]) {
+  return convertToLlm(messages).map((message) => {
+    if (message.role !== "assistant" || !message.content.some((block) => block.type === "toolCall")) {
+      return message;
+    }
+    return {
+      ...message,
+      content: message.content.map((block) => block.type === "toolCall"
+        ? { ...block, arguments: orderedArguments(block.arguments) }
+        : block),
+    };
+  });
+}
+
 export function usageFromPi(
   usage: Usage | undefined | null,
 ): MessageUsage | undefined {
@@ -70,8 +100,8 @@ export function usageFromPi(
   return {
     inputTokens,
     outputTokens,
-    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    ...(Number.isFinite(usage.cacheRead) && usage.cacheRead >= 0 ? { cacheReadTokens } : {}),
+    ...(Number.isFinite(usage.cacheWrite) && usage.cacheWrite >= 0 ? { cacheWriteTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     totalTokens,
   };

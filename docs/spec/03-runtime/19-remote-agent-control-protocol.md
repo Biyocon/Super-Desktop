@@ -585,8 +585,8 @@ session root as working directory and stream through `terminal.output`.
 | `session/configure` | controller | Change mode, provider/model, thinking level, or permission mode while idle; same rules as `pi-desktop/session/configure` |
 | `session/fork` | controller | Fork an idle session, optionally through a message id, into a new idle session |
 | `session/rename` | controller | Rename a session |
-| `session/delete` | owner | Delete a session and its transcript on the Host |
-| `session/compact` | controller | Run a manual context checkpoint on the active session |
+| `session/delete` | owner | Delete a session and its transcript on the Host only when no turn or manual compaction owns it; otherwise return `CONFLICT` |
+| `session/compact` | controller | Run a manual context checkpoint on an idle session; refuse a duplicate or prompt until the call settles |
 | `workspace/list` | viewer | List entries under the session root, bounded, honoring the Host ignore rules |
 | `workspace/read` | viewer | Read one bounded file under the session root; images as data URLs |
 | `workspace/diff` | viewer | Return the working-tree diff of the session root |
@@ -597,6 +597,13 @@ session root as working directory and stream through `terminal.output`.
 | `connection/pair` | authenticated | Exchange the single-use pairing token presented on the upgrade for a device credential (security §3.4); only valid on a pairing connection (D448) |
 | `project/register` | owner | Register a Host directory as a project: the Host canonicalizes and validates the path and returns the project id (D448) |
 | `project/browse` | owner | List directories under a Host path, bounded, for the remote folder picker (D448) |
+
+The Host serializes prompt and compaction admission with deletion per session.
+Manual compaction releases that operation before calling the sidecar so Stop
+remains responsive, while the runtime's busy mark keeps deletion and new
+prompts refused until the owner settles. After a transport timeout, the mark
+remains until the sidecar reports the session idle; a failed status read keeps
+deletion and prompt admission closed.
 
 ### 6.3 Deferred operations
 

@@ -610,6 +610,9 @@ UI 可能会显示层级提示，但默认情况下不得硬阻止未知模型�
 记录可以显式设置 `compat.supportsDeveloperRole: true`；这个覆盖的作用域限于
 该模型，不会改变其他提供商。
 
+向 `mistral.ai` 及其子域名发送的 Chat Completions 请求省略 `store` 字段。
+此行为由实际请求的主机名决定，适用于自定义提供商和具有独立推理兼容标志的模型。
+
 这是**通用逃生舱**，保证超出原生集成之外的市场覆盖范围。
 
 目录条目还可以额外固定模型级 wire API（例如 `api: "openai-responses"`）。存在时它优先于 provider 级 `apiStyle`，因此 `opencode_go` 下的 responses-only 模型会走 Responses adapter 而非 Chat Completions；没有模型级固定时保持 provider 级风格不变。

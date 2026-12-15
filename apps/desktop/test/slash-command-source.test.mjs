@@ -13,6 +13,9 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
+import { installBrowser } from "./helpers/react-dom-host.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
@@ -26,6 +29,7 @@ const { parseSlashSubmission, resolveSlashDispatch } = await load(
 );
 const { api } = await load("../src/lib/api.ts");
 const { useAppStore } = await load("../src/stores/app-store.ts");
+const { useComposerSubmit } = await load("../src/features/chat/composer/hooks/useComposerSubmit.ts");
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
@@ -44,6 +48,85 @@ async function withCommandSource(replacement, body) {
 function useWorkspace(path) {
   useAppStore.setState({ workspace: { path } });
 }
+
+test("/compact clears its command before the checkpoint settles and preserves the next draft", async (t) => {
+  installBrowser();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const previous = useAppStore.getState();
+  const originalCompact = api.compact;
+  const started = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  const sessionId = "compact-draft-test";
+  let text = "/compact";
+  let submit;
+  t.after(async () => {
+    completion.resolve();
+    api.compact = originalCompact;
+    await act(async () => root.unmount());
+    container.parentNode?.removeChild(container);
+    useAppStore.setState(previous, true);
+  });
+  useWorkspace("/compact-draft-test");
+  useAppStore.setState({ activeSessionId: sessionId, isRunning: false });
+  api.compact = (request) => {
+    started.resolve(request);
+    return completion.promise;
+  };
+  await act(async () => root.render(h(() => {
+    ({ submit } = useComposerSubmit({
+      value: text,
+      draftKey: sessionId,
+      activeSessionId: sessionId,
+      modelReady: true,
+      sendBlocked: false,
+      pasting: false,
+      activeFileReferences: [],
+      t: (key) => key,
+      sendPrompt: () => assert.fail("compaction must dispatch locally"),
+      steerPrompt: () => assert.fail("compaction must dispatch locally"),
+      showToast: (message) => assert.fail(message),
+      draft: {
+        ref: { current: null },
+        draftRevision: () => 1,
+        draftSnapshot: (value) => ({ text: value.trim(), fileReferences: [] }),
+        clearDraftForKey: (key, revision, snapshot) => {
+          assert.equal(key, sessionId);
+          assert.equal(revision, 1);
+          assert.equal(snapshot.text, "/compact");
+          text = "";
+        },
+      },
+    }));
+    return null;
+  })));
+  await withCommandSource(
+    async () => ({ commands: [{ name: "compact", kind: "builtin", title: "Compact", id: "builtin.agent.compact" }] }),
+    async () => {
+      useAppStore.setState({ isRunning: true });
+      await submit();
+      assert.equal(text, "/compact", "a busy session keeps the command available");
+      useAppStore.setState({ isRunning: false });
+      const pending = submit();
+      try {
+        const request = await Promise.race([started.promise, pending.then(() => undefined)]);
+        assert.deepEqual(request, { sessionId });
+        assert.equal(useAppStore.getState().isRunning, true);
+        assert.equal(text, "", "the next draft must be available during compaction");
+        text = "Next prompt";
+      } finally {
+        completion.resolve({ accepted: true });
+        await pending;
+      }
+      assert.equal(text, "Next prompt");
+      text = "/compact";
+      useAppStore.setState({ activeSessionId: "another-session", isRunning: false });
+      await submit();
+      assert.equal(text, "/compact", "a changed session keeps the command available");
+    },
+  );
+});
 
 test("an unreadable command source refuses the submission instead of sending it", async () => {
   useWorkspace("/pi-795-source-unavailable");

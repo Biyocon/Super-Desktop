@@ -15,11 +15,12 @@ test("native model readiness uses capability instead of Desktop secrets", () => 
 
 test("native abort bypasses smart-stop rewrite and refreshes source detail", () => {
   const abort = transcript.slice(transcript.indexOf("abort: async"));
-  const native = abort.slice(abort.indexOf('source === "pi-native"'), abort.indexOf("const submittedDraft"));
+  assert.match(transcript, /session\?\.source !== "pi-native".*native-pi:/);
+  const native = abort.slice(abort.indexOf("if (!localEditableSession(sessionId))"), abort.indexOf("const submittedDraft"));
   assert.match(native, /api\.abort\(sessionId\)/);
   assert.match(native, /api\.getSession/);
   assert.match(native, /return;/);
-  assert.doesNotMatch(native, /replaceSessionMessages|resolveComposerSmartStop/);
+  assert.doesNotMatch(native, /retractPendingSessionPrompt|resolveComposerSmartStop/);
 });
 
 test("native dispatch and events carry durable user acknowledgement", () => {
@@ -60,6 +61,7 @@ test("unsupported native agent IPC never reaches host or queue", async () => {
   const backend = new Proxy({}, { get: () => forbidden });
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => backend, getSidecar: () => backend, getAgentHostBridge: () => backend,
   });
   for (const operation of ["agentCompact", "agentQueuePush", "agentQueueList"]) {
@@ -127,6 +129,7 @@ test("queue remove/prioritize preserve the Desktop opaque host turnId contract",
   const calls = [];
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => null, getSidecar: () => null,
     getAgentHostBridge: () => ({ queue: {
       remove: async (turnId) => calls.push(["remove", turnId]),
@@ -145,6 +148,7 @@ test("native prompt only dispatches sidecar and cannot create a host queue entry
   const calls = [];
   registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => backend, getAgentHostBridge: () => backend, setNotificationViewingSessionId() {},
     getSidecar: () => ({ call: async (...args) => { calls.push(args); return { accepted: true, turnId: "native-turn" }; } }),
   });
@@ -220,11 +224,14 @@ function forkHarness({ host, sidecar, activeTurns = new Map() }) {
     "node:fs": { mkdirSync() {} },
     "@pi-desktop/shared": sharedForIpc,
     "../importers": { convertSession() {}, scanAllSources() {}, scanModelConfigs() {} },
+    "../remote/backend-router": { isRemoteSessionId: (id) => id.startsWith("remote:") },
     "../services/session-collaboration": { readSessionCollaboration() {} },
     "../services/session-search": { searchSessionsAcrossSources },
   });
   registerSessionIpc({
+    forgetTranscriptRewriteHistory() {},
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    manualCompaction: { active: new Set(), refresh: async () => undefined },
     getHost: () => host(hostCalls),
     getSidecar: () => sidecar(sidecarCalls),
     dataDir: "/tmp/pi-desktop-test",
