@@ -8,7 +8,7 @@ import { admitConductorSelection, type ConductorIntakeSelector } from "./intake-
 import type { ConductorHost } from "./store.js";
 
 /** Owner-fixed limits recorded on every Desktop run. */
-export const CONDUCTOR_RUN_CONSTRAINTS = ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."];
+export const conductorRunConstraints = ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."];
 
 export type ConductorStartInput = {
   requestId: string;
@@ -128,7 +128,7 @@ export async function admitRun(host: ConductorHost, input: ConductorStartInput, 
   signal.throwIfAborted();
   const owner = { sessionId: input.sessionId, objective: input.objective, purpose: input.purpose, scope: snapshot.scope,
     allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, acceptanceCriteria: input.acceptanceCriteria,
-    constraints: CONDUCTOR_RUN_CONSTRAINTS };
+    constraints: conductorRunConstraints };
   const selection = await select(owner, materials, signal);
   signal.throwIfAborted();
   const admitted = admitConductorSelection(selection.response, owner, materials);

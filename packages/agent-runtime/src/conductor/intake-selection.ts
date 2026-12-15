@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  admitRunRequest, conductorIntakeContract, CONDUCTOR_INTAKE_CONTRACT_VERSION,
+  admitRunRequest, conductorIntakeContract,
   type AdmittedRunRequest, type ConductorRunRequest, type IntakeMaterial,
 } from "@pi-desktop/conductor-runtime/engine";
 import type { MessageUsage, SubagentThinkingLevel } from "@pi-desktop/shared";
@@ -21,7 +21,7 @@ export type ConductorIntakeMandate = {
 
 /** Immutable record of the one intake call, stored with the run's intake. */
 export type ConductorIntakeSelection = {
-  contractVersion: typeof CONDUCTOR_INTAKE_CONTRACT_VERSION;
+  contractVersion: number;
   dispatchId: string;
   workerId: string;
   modelId: string;
@@ -110,7 +110,7 @@ export function createConductorIntakeSelector(options: {
     try { response = JSON.parse(finalText); }
     catch { throw new Error("CONDUCTOR_INTAKE_OUTPUT_INVALID_JSON"); }
     if (!response || typeof response !== "object" || Array.isArray(response)) throw new Error("CONDUCTOR_INTAKE_OUTPUT_INVALID_JSON");
-    return { contractVersion: CONDUCTOR_INTAKE_CONTRACT_VERSION, ...identity, modelId: result.modelId, status: result.status,
+    return { contractVersion: conductorIntakeContract().version, ...identity, modelId: result.modelId, status: result.status,
       turns: result.turns, ...(result.usage ? { usage: result.usage } : {}), response: response as Record<string, unknown> };
   };
 }
