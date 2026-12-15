@@ -6,8 +6,8 @@ This is local-fixture evidence, not live-model acceptance. The unchanged MIT
 Harness engine is revision `3756a4953d074f2f39ccd02a7884b827128a7a46`, the source
 of the released Conductor plugin 0.1.0-rc.8, whose packages keep version
 `0.1.0-rc.7`; record format 5. Committed candidate
-`b295f70e67d7ad0ee1520358ac618e9461266015` (tree
-`33df54ed7ac967c43b28f49c43daeaeb10974355`) on main
+`104f17142874b4c1b796ecc1558a85ce06659862` (tree
+`629638a72ca921c9673e7b7e3dc198dd2c73df41`) on main
 `4d9fec9b9283afad4c132d27ddc8d2d29dbb9b43` (tree
 `777e674b218483b799723f88943b12f470deadbe`) passed native acceptance with a clean
 worktree on 15 December 2026. Earlier receipts covered the released rc.7 revision
