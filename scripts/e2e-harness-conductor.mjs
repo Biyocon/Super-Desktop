@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertDesktopBuild, resolveElectronBinary } from "./e2e/boot.mjs";
 import { installNodeGuard, pinnedImage, providerFixture, sha256 } from "./e2e/harness-conductor-fixture.mjs";
+import { windowsSystemEnv } from "./e2e/windows-system-env.mjs";
 
 const [hostBinary, docker, image, scratch, ...extra] = process.argv.slice(2);
 assert.ok(hostBinary && docker && scratch && !extra.length, "Four explicit arguments required: hostBinary docker cachedImage scratch");
@@ -39,7 +40,7 @@ const result = { fixtureOnly: true, liveModelAccepted: false, nativeElectronAcce
 let server, preparer, owned, main, failure, launchNumber = 0;
 const git = (...args) => execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: repo, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
 async function fingerprint() {
-  const scopes = ["apps/desktop/electron", "apps/desktop/src", "packages/conductor-runtime", "packages/agent-runtime/src", "packages/host-runtime/src", "packages/shared/src", "packages/i18n/src/conductor", "crates/host-core/src", "scripts/e2e-harness-conductor.mjs", "scripts/e2e/harness-conductor-fixture.mjs"];
+  const scopes = ["apps/desktop/electron", "apps/desktop/src", "packages/conductor-runtime", "packages/agent-runtime/src", "packages/host-runtime/src", "packages/shared/src", "packages/i18n/src/conductor", "crates/host-core/src", "scripts/e2e-harness-conductor.mjs", "scripts/e2e/harness-conductor-fixture.mjs", "scripts/e2e/windows-system-env.mjs"];
   const files = [...new Set((git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...scopes)).split("\0").filter(Boolean))].sort();
   const hashes = {};
   for (const file of files) { try { const stat = await lstat(join(repo, file)); hashes[file] = stat.isFile() ? sha256(await readFile(join(repo, file))) : "not-regular"; } catch (error) { if (error.code !== "ENOENT") throw error; hashes[file] = "deleted"; } }
@@ -321,6 +322,25 @@ async function runSession(session, purpose, testHash) {
   }
   assert.equal(sha256(await readFile(join(project, "fixture.test.cjs"))), testHash);
   await wait(() => main.evaluate(`document.querySelector('.conductor-run')?.dataset.conductorRun===${j(runId)}&&document.querySelector('.conductor-run').innerText.includes(${j(purpose === "analysis" ? "Reported" : "Awaiting separate external authorization")})`), "completed authoritative UI projection");
+  // D8: The Conductor chose the entry in one intake call before the first specialist.
+  const started = requests.slice(providerStart), intake = started.filter(item => item.mode === "intake");
+  assert.equal(intake.length, 1); assert.equal(started[0].mode, "intake");
+  assert.deepEqual([projection.entry?.stage, projection.entry?.chosenBy], ["detective", "conductor"]);
+  assert.equal(completed.intake.selection.dispatchId, intake[0].dispatchId);
+  await wait(() => main.evaluate(`document.querySelector('.conductor-run').innerText.includes("Chosen by The Conductor")`), "visible Conductor entry choice");
+  // D7/D4/D3: the process view draws this profile from the engine model; each step passed by a recorded gate decision.
+  const steps = projection.process.steps;
+  assert.deepEqual(steps.map(step => step.gate), purpose === "analysis" ? ["A", "C", "E", "G"] : ["A", "B", "C", "D", "E", "F", "G"]);
+  for (const step of steps) {
+    assert.equal(step.state, "passed"); assert.ok(step.question?.en && step.expected?.en && step.deliverable);
+    assert.ok(checkpoint.history.some(gate => gate.kind === "evaluated" && gate.gate === step.gate && gate.stage === step.stage && gate.decision === "pass"), `Recorded pass for ${step.gate}`);
+  }
+  if (purpose === "analysis") assert.deepEqual(projection.process.skips.map(skip => [skip.gate, skip.recorded]), [["B", true], ["D", true], ["F", true]]);
+  assert.deepEqual(await main.evaluate(`[...document.querySelectorAll('.conductor-process li[data-step-state]')].map(e=>e.dataset.stepState)`), steps.map(() => "passed"));
+  assert.ok((await main.evaluate(`document.querySelector('.conductor-process').innerText`)).includes(steps[0].question.en));
+  const stepBody = await disclosure(`document.querySelector('.conductor-process .conductor-disclosure>button')`, "Enter");
+  assert.ok(stepBody.includes(steps[0].expected.en)); assert.match(stepBody, /Rework routes/);
+  outcomes.push({ kind: "native-process-view", purpose, ...ref, steps: steps.map(step => [step.gate, step.stage, step.state]) });
   await inspectRun(completed);
   await screenshot(`${purpose}-completed.png`);
   await writeFile(join(evidence, `${purpose}-history.json`), JSON.stringify(completed, null, 2));
@@ -388,7 +408,7 @@ try {
     TMPDIR: temp, TMP: temp, TEMP: temp, PATH: [dirname(process.execPath), dirname(docker)].join(delimiter),
     PI_DESKTOP_DATA_DIR: data, PI_DESKTOP_HOST_BIN: resolve(hostBinary), PI_DESKTOP_AGENTS_DIR: agents, ELECTRON_RENDERER_URL: "",
     HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1",
-    ...(originalEnv.SystemRoot ? { SystemRoot: originalEnv.SystemRoot } : {}), ...(originalEnv.WINDIR ? { WINDIR: originalEnv.WINDIR } : {}),
+    ...windowsSystemEnv(originalEnv),
     ...(process.platform === "linux" ? Object.fromEntries(["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"].filter(key => originalEnv[key]).map(key => [key, originalEnv[key]])) : {}) };
   // HostProcess itself merges process.env: sanitize this runner as well as child
   // env before importing any application transport. Never inherit tokens/proxies.

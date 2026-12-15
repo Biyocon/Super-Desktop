@@ -117,3 +117,51 @@ test("chat surface exposes one session-keyed entry before empty/transcript branc
   assert.ok(surface.indexOf("<ConductorPanel") < surface.indexOf("{showEmptyState ?"), "new empty chats must not require an ordinary model message first");
   assert.doesNotMatch(pane, /ConductorPanel/, "retained hidden panes must not duplicate the process surface");
 });
+
+test("run view shows the entry The Conductor chose, with its reason and exact response", async t => {
+  const f = await fixture(t), record = history();
+  record.projection.entry = { stage: "devils-advocate", deliverable: "recommendations", rationale: "The owner supplied a plan to challenge.",
+    chosenBy: "conductor", modelId: "fixture-model", response: '{"entry":"devils-advocate"}' };
+  await f.render(h(f.ConductorRunView, { history: record, busy: false, engineAvailable: true, onResume() {}, onCancel() {}, onAnswer() {} }));
+  const text = f.container.textContent;
+  assert.ok(text.includes("conductor.entry")); assert.ok(text.includes("conductor.roles.devils-advocate"));
+  assert.ok(text.includes("conductor.deliverables.recommendations")); assert.ok(text.includes("conductor.entryChosenBy.conductor"));
+  assert.ok(text.includes("The owner supplied a plan to challenge."));
+  const choice = button(f.container, "conductor.intakeChoice"); assert.equal(choice.getAttribute("aria-expanded"), "false");
+  await act(async () => choice.click());
+  assert.ok(f.container.textContent.includes('{"entry":"devils-advocate"}')); assert.ok(f.container.textContent.includes("fixture-model"));
+});
+
+test("runs from before The Conductor chose entries are labelled as a fixed entry without an intake disclosure", async t => {
+  const f = await fixture(t), record = history();
+  record.projection.entry = { stage: "detective", deliverable: "answer", rationale: "Explicit owner Conductor entry; no inferred chat or Task authority.", chosenBy: "fixed" };
+  await f.render(h(f.ConductorRunView, { history: record, busy: false, engineAvailable: true, onResume() {}, onCancel() {}, onAnswer() {} }));
+  assert.ok(f.container.textContent.includes("conductor.entryChosenBy.fixed"));
+  assert.ok(!descendants(f.container).some(node => node.tagName === "BUTTON" && node.textContent.includes("conductor.intakeChoice")));
+});
+
+test("process view draws the engine profile and marks a step passed only from its gate state", async t => {
+  const f = await fixture(t), record = history();
+  const text = value => ({ en: `${value} (en)`, da: `${value} (da)`, zh: `${value} (zh)` });
+  record.projection.process = { processModel: 1, recordFormat: 5, reportProducer: "detective", steps: [
+    { stage: "detective", gate: "A", mode: "producer", deliverable: "report-candidate", question: text("Is the answer grounded?"), expected: text("Report candidate"), state: "passed", rework: [{ defect: "scope", target: "detective" }] },
+    { stage: "devils-advocate", gate: "C", mode: "critic", deliverable: "analysis-challenge", question: text("Does it hold?"), expected: text("Challenge"), state: "current", rework: [{ defect: "report", target: "detective" }] },
+    { stage: "arbiter", gate: "G", mode: "specialist", deliverable: "report-decision", state: "pending", rework: [{ defect: "authority" }] },
+  ], skips: [{ stage: "strategist", gate: "B", reason: "profile-not-applicable", recorded: true }] };
+  record.projection.reports = [{ id: "candidate-0", stage: "detective", kind: "candidate", body: "{}", deliverable: "report-candidate" }];
+  await f.render(h(f.ConductorRunView, { history: record, busy: false, engineAvailable: true, onResume() {}, onCancel() {}, onAnswer() {} }));
+  const steps = descendants(f.container).filter(node => node.tagName === "LI" && node.getAttribute("data-step-state"));
+  assert.deepEqual(steps.map(node => node.getAttribute("data-step-state")), ["passed", "current", "pending"]);
+  assert.deepEqual(steps.map(node => node.getAttribute("aria-current")), [null, "step", null]);
+  const edges = descendants(f.container).filter(node => node.getAttribute?.("data-edge-passed") !== null && node.getAttribute?.("data-edge-passed") !== undefined && node.tagName === "SPAN");
+  assert.deepEqual(edges.map(node => node.getAttribute("data-edge-passed")), ["true", "false"]);
+  const shown = f.container.textContent;
+  assert.ok(shown.includes("Is the answer grounded? (en)")); assert.ok(!shown.includes("(zh)"));
+  assert.ok(shown.includes("conductor.stepStates.passed")); assert.ok(shown.includes("conductor.deliverableKinds.analysis-challenge"));
+  assert.ok(shown.includes("conductor.skipReasons.profile-not-applicable"));
+  const portraits = descendants(steps[1]).filter(node => node.tagName === "IMG").map(node => node.getAttribute("data-conductor-role"));
+  assert.deepEqual(portraits, ["devils-advocate"]);
+  await f.click("conductor.details · conductor.gate");
+  assert.ok(f.container.textContent.includes("conductor.reworkTo") || f.container.textContent.includes("conductor.reworkEscalates"));
+  assert.ok(button(f.container, "conductor.deliverableKinds.report-candidate"));
+});

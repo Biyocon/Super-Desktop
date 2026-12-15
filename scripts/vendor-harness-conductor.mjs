@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Maintenance-only import. Runtime and ordinary builds never read a developer checkout.
-const revision = "879ab27bdd22203675d6f0cc678652779fc089cd";
+const revision = "3756a4953d074f2f39ccd02a7884b827128a7a46";
 const source = process.argv[2];
 if (!source || process.argv.length !== 3) throw new Error("Usage: node scripts/vendor-harness-conductor.mjs <read-only-source-checkout>");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");

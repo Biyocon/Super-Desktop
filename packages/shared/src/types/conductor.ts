@@ -70,16 +70,43 @@ export type ConductorGateView = {
   basis: string[]; evidenceReviewed: string[]; stateUpdate: string;
   nextStage?: ConductorStage; defectClass?: string; executionBaselineHash?: string;
 };
+/** Where the run started and who chose it (D8). Copied from the admitted engine record. */
+export type ConductorEntryView = {
+  stage: ConductorStage; deliverable?: "answer" | "recommendations"; rationale: string;
+  chosenBy: "conductor" | "fixed"; modelId?: string; response?: string;
+};
 export type ConductorReportView = {
   id: string; stage: ConductorStage;
   kind: "specialist" | "analysis" | "candidate" | "challenge" | "decision" | "quality" | "owner";
   body: string;
+  /** Display label from the engine's process model (D3 step 1); not a content check. */
+  deliverable?: ConductorDeliverableKind;
+};
+/** Gate text from the engine's gate-question table (D4). */
+export type ConductorLocalizedText = { en: string; da: string; zh: string };
+export type ConductorDeliverableKind =
+  | "scope-report" | "plan" | "execution-baseline" | "implementation" | "audit" | "integration" | "decision-record"
+  | "prerequisite-report" | "report-candidate" | "analysis-challenge" | "report-decision";
+/** One step of the run's profile. Only a recorded passing gate decision makes it "passed". */
+export type ConductorProcessStepView = {
+  stage: ConductorStage; gate: ConductorGate; mode: "specialist" | "producer" | "critic";
+  deliverable: ConductorDeliverableKind; question?: ConductorLocalizedText; expected?: ConductorLocalizedText;
+  state: "passed" | "current" | "rework" | "escalated" | "pending";
+  /** Where each defect class returns; no target means escalation to the owner. */
+  rework: Array<{ defect: string; target?: ConductorStage }>;
+};
+/** The run's process drawn from the pinned engine's process model (D7), never a Desktop copy. */
+export type ConductorProcessView = {
+  processModel: number; recordFormat: 5;
+  steps: ConductorProcessStepView[];
+  skips: Array<{ stage: ConductorStage; gate: ConductorGate; reason: "supplied-work" | "profile-not-applicable"; recorded: boolean }>;
+  reportProducer?: ConductorStage;
 };
 /** Read-only projection of the exact acknowledged motor checkpoint and journal prefix. */
 export type ConductorProjection = {
   recordFormat: 5; purpose: ConductorPurpose; objective: string;
   motorStatus: string; currentStage: ConductorStage; currentGate?: ConductorGate;
-  authorityOwner: string; sourceBaseline: string | null;
+  authorityOwner: string; sourceBaseline: string | null; entry?: ConductorEntryView; process?: ConductorProcessView;
   scope: string[]; allowedPaths: string[]; excludedPaths: string[]; acceptanceCriteria: string[]; constraints: string[];
   next: "motor-stage" | "owner" | "validate-resume" | "external-authorization" | "none";
   arbiterDecision?: { purpose: ConductorPurpose; outcome: "go" | "no-go" | "accept" | "revise" | "blocked"; basis: string[]; evidenceReviewed: string[] };

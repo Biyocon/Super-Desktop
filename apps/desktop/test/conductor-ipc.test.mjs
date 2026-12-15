@@ -176,3 +176,20 @@ test("uncertain start cleanup stays observable instead of reporting a clean time
   await assert.rejects(h.invoke(IPC.invoke.conductorStart, entry()), { errorCode: "CONDUCTOR_RECOVERY_FAILED" });
   assert.equal(h.releases(), 1);
 });
+
+test("resume accepts a run whose intake saved The Conductor's selection and still refuses unknown intake fields", async () => {
+  const intake = { request: { qualityCommands: [] }, mandate: {}, sourceFingerprint: `sha256:${"a".repeat(64)}`, provenance: {}, materials: [], engine: {},
+    selection: { contractVersion: 1, dispatchId: "intake-dispatch", workerId: "intake-worker", modelId: "fixture-model", status: "completed", turns: 1,
+      response: { purpose: "analysis", entry: "detective", deliverable: "answer", rationale: "Start from scope." } } };
+  let saved = { ...history, index: { ...history.index, status: "interrupted" }, intake };
+  const h = harness({ sidecarCall: method => {
+    if (method === "conductor.availability") return { available: true, provenance: {} };
+    if (method === "conductor.history" || method === "conductor.resume") return saved;
+    assert.fail(`Unexpected sidecar ${method}`);
+  } });
+  const resume = { sessionId: "owned-session", runId: "CON-2026-1234", expectedVersion: 1 };
+  assert.equal((await h.invoke(IPC.invoke.conductorResume, resume)).index.runId, "CON-2026-1234");
+  assert.ok(h.calls.some(([method]) => method === "conductor.resume"));
+  saved = { ...saved, intake: { ...intake, injected: true } };
+  await assert.rejects(h.invoke(IPC.invoke.conductorResume, resume), /CONDUCTOR_INPUT_INVALID/);
+});

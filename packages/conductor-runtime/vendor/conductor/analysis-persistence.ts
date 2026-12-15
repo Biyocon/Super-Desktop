@@ -2,7 +2,7 @@
 import type { AnalysisEnvelope, CapturedAnalysisChallenge, CapturedReport, ConductorMaterialId, ConductorRun, ConductorStage } from './types.ts'
 import { analysisEnvelopeProblem, reportDecisionProblem, reportHash } from './analysis.ts'
 import { validateAnalysisChallenge } from './analysis-challenge.ts'
-import { reportProducer } from './intake.ts'
+import { analysisReworkTarget, reportProducer } from './intake.ts'
 import { validateIntakeHistory } from './intake-history.ts'
 import { ownerLifecycleStatus } from './owner-ledger.ts'
 
@@ -147,8 +147,7 @@ export function parseAnalysisState(record: Record<string, unknown>): ConductorRu
       }
       if (envelope.status === 'rework') {
         const defect = envelope.defect ?? (gate.stage === 'auditor' ? 'analysis' : 'report')
-        const target = defect === 'scope' ? 'detective' : defect === 'plan' ? 'strategist'
-          : defect === 'analysis' ? reportProducer(run.admission) : gate.stage
+        const target = analysisReworkTarget(defect, gate.stage as ConductorStage, reportProducer(run.admission))
         if (gate.nextStage !== target || gate.defectClass !== (gate.decision === 'rework' ? defect : undefined)) {
           throw new Error('Analysis gate rework does not match the specialist defect and target')
         }
@@ -196,7 +195,7 @@ export function parseAnalysisState(record: Record<string, unknown>): ConductorRu
       && gate.gate === 'G' && gate.decision === 'rework').length
     if (problem !== undefined || last?.kind !== 'evaluated' || last.gate !== 'G' || last.stage !== 'arbiter'
       || last.decision !== expectedDecision || last.origin !== undefined || last.analysis !== undefined
-      || revised && (last.nextStage !== reportProducer(run.admission)
+      || revised && (last.nextStage !== analysisReworkTarget('analysis', 'arbiter', reportProducer(run.admission))
         || (exhausted ? last.defectClass !== undefined || previousGateGReworks < run.budget.maxReworkPerGate
           : last.defectClass !== 'analysis'))
       || JSON.stringify(last.basis) !== JSON.stringify(expectedBasis)

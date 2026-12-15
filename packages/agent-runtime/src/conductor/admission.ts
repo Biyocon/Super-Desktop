@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
-  admitIntake, canonicalAbsolute, captureIntakeMaterial, mintRunId, containsPath, createRun,
+  canonicalAbsolute, captureIntakeMaterial, mintRunId, containsPath, createRun,
   parseRun, serializeRun, type ConductorRun,
 } from "@pi-desktop/conductor-runtime/engine";
 import { captureMandate, createQualityCatalog, type CapturedMandate, type QualityCatalog, type QualityCommandDefinition } from "@pi-desktop/conductor-runtime/adapter";
+import { admitConductorSelection, type ConductorIntakeSelector } from "./intake-selection.js";
 import type { ConductorHost } from "./store.js";
+
+/** Owner-fixed limits recorded on every Desktop run. */
+export const conductorRunConstraints = ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."];
 
 export type ConductorStartInput = {
   requestId: string;
@@ -33,6 +37,31 @@ function texts(value: unknown, max: number, minimum = 0): string[] {
   if (new Set(strings).size !== strings.length) throw new Error("CONDUCTOR_INPUT_DUPLICATE");
   return strings;
 }
+/**
+ * Decode a complete host Read window (`[path#TAG]` header, then one `N:` line
+ * per file line) into the file's lines joined by LF. Intake material is cited
+ * by file line number, so the captured text must have no header or prefixes:
+ * otherwise every runtime-owned critic excerpt is shifted by one line. The
+ * window does not record whether the file ends with a newline, so the text has
+ * no terminal newline; line numbers and excerpts are unaffected.
+ * Anything other than an exact, gap-free window fails closed.
+ */
+export function decodeReadWindow(window: string, lineCount: unknown): string {
+  if (typeof lineCount !== "number" || !Number.isSafeInteger(lineCount) || lineCount < 0) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
+  const newline = window.indexOf("\n");
+  const header = newline < 0 ? window : window.slice(0, newline);
+  if (!/^\[.+#[0-9A-Fa-f]{4}\]$/.test(header)) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
+  const body = newline < 0 ? "" : window.slice(newline + 1);
+  const rendered = lineCount === 0 ? (body === "" ? [] : null) : body.split("\n");
+  if (!rendered || rendered.length !== lineCount) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
+  const text = rendered.map((line, index) => {
+    const prefix = `${index + 1}:`;
+    if (!line.startsWith(prefix)) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
+    return line.slice(prefix.length);
+  }).join("\n");
+  if (!text.trim()) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
+  return text;
+}
 export function parseStart(value: unknown): ConductorStartInput {
   const raw = object(value);
   const keys = ["requestId", "sessionId", "projectPath", "objective", "purpose", "scope", "allowedPaths", "excludedPaths", "acceptanceCriteria", "materialPaths", "qualityCommands"];
@@ -51,7 +80,12 @@ export function parseStart(value: unknown): ConductorStartInput {
     acceptanceCriteria: texts(raw.acceptanceCriteria, 32, 1), materialPaths: texts(raw.materialPaths, 16),
   };
 }
-export async function admitRun(host: ConductorHost, input: ConductorStartInput, signal: AbortSignal = new AbortController().signal): Promise<{ run: ConductorRun; mandate: CapturedMandate; catalog: QualityCatalog; intake: Record<string, unknown> }> {
+/**
+ * Capture the owner's mandate and materials, then let The Conductor choose the
+ * entry (D8). The selection passes the engine's shared run-request validation
+ * before a run exists; a refused selection creates no run.
+ */
+export async function admitRun(host: ConductorHost, input: ConductorStartInput, select: ConductorIntakeSelector, signal: AbortSignal = new AbortController().signal): Promise<{ run: ConductorRun; mandate: CapturedMandate; catalog: QualityCatalog; intake: Record<string, unknown> }> {
   signal.throwIfAborted();
   const catalog = createQualityCatalog(input.qualityCommands.map(({ id, image, argv, requiredGates, timeoutMs, outputLimitBytes }) => ({ id, image, argv, requiredGates, timeoutMs, outputLimitBytes })));
   const source = object(await host.call("conductorStore.captureSource", { sessionId: input.sessionId, allowedPaths: input.allowedPaths }));
@@ -66,7 +100,7 @@ export async function admitRun(host: ConductorHost, input: ConductorStartInput, 
   const sessionId = input.sessionId as NonNullable<ConductorRun["ownerSessionId"]>;
   // Event zero belongs to this immutable Conductor entry ledger, not to a
   // retroactively invented chat message or a provider conversation.
-  const request = { ...input, sourceFingerprint: source.fingerprint, materialEncoding: "host-read-window-v1" };
+  const request = { ...input, sourceFingerprint: source.fingerprint, materialEncoding: "host-read-text-v1" };
   const materials = [captureIntakeMaterial("current-request", JSON.stringify(request, null, 2), { sessionId, eventIndex: 0 })];
   for (const path of input.materialPaths) {
     if (path.includes("\\") || path.startsWith("/") || path.includes(":") || path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("CONDUCTOR_MATERIAL_PATH_INVALID");
@@ -89,19 +123,24 @@ export async function admitRun(host: ConductorHost, input: ConductorStartInput, 
     const content = object(result.content);
     if (content.root !== "workspace" || content.truncated !== false || content.offset !== 0 || content.lineCount !== content.totalLines
       || typeof content.content !== "string" || Buffer.byteLength(content.content) > 65536) throw new Error("CONDUCTOR_MATERIAL_INCOMPLETE");
-    materials.push(captureIntakeMaterial(path, content.content));
+    materials.push(captureIntakeMaterial(path, decodeReadWindow(content.content, content.lineCount)));
   }
   signal.throwIfAborted();
+  const owner = { sessionId: input.sessionId, objective: input.objective, purpose: input.purpose, scope: snapshot.scope,
+    allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, acceptanceCriteria: input.acceptanceCriteria,
+    constraints: conductorRunConstraints };
+  const selection = await select(owner, materials, signal);
+  signal.throwIfAborted();
+  const admitted = admitConductorSelection(selection.response, owner, materials);
   const run = createRun(mintRunId(), {
     ownerSessionId: sessionId, objective: input.objective, authority: { owner: sessionId },
-    admission: admitIntake({ purpose: input.purpose, entry: "detective", ...(input.purpose === "analysis" ? { deliverable: "answer" } : {}),
-      rationale: "Explicit owner Conductor entry; no inferred chat or Task authority.", scopeSources: ["current-request"] }, materials),
+    admission: admitted.admission,
     scope: snapshot.scope, allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, sourceBaseline: snapshot.sourceBaseline,
-    acceptanceCriteria: input.acceptanceCriteria,
+    acceptanceCriteria: admitted.acceptanceCriteria,
     ownerCapabilities: { allowedPaths: snapshot.allowedPaths, excludedPaths: snapshot.excludedPaths, qualityCommandIds: snapshot.qualityCommandIds },
-    constraints: ["No external effects, shell, delegation, publication, merge or deployment.", "GO is not external execution authority."],
+    constraints: admitted.constraints,
   });
   parseRun(serializeRun(run));
   return { run, mandate, catalog, intake: { request: input, mandate: snapshot, sourceFingerprint: source.fingerprint,
-    provenance: { sessionId, eventIndex: 0, ledger: "conductor-entry" }, materials } };
+    provenance: { sessionId, eventIndex: 0, ledger: "conductor-entry" }, materials, selection } };
 }

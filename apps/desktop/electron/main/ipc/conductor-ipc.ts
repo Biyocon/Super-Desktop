@@ -55,7 +55,8 @@ export function registerConductorIpc(options: {
       if ("runId" in input) {
         const saved = await current.call<ConductorHistory>("conductor.history", { sessionId, runId: input.runId }); ready();
         if (saved.index.projectPath !== projectPath) invalid("CONDUCTOR_OWNER_PROJECT_CHANGED");
-        const intake = object(saved.intake, ["request", "mandate", "sourceFingerprint", "provenance", "materials", "engine"]);
+        // `selection` is The Conductor's saved intake choice (D8); older runs have none.
+        const intake = object(saved.intake, ["request", "mandate", "sourceFingerprint", "provenance", "materials", "engine", "selection"]);
         const request = intake.request as { qualityCommands?: unknown } | undefined;
         if (!request || !Array.isArray(request.qualityCommands)) invalid("CONDUCTOR_RESUME_INTAKE_INVALID");
         for (const savedCommand of request.qualityCommands) {

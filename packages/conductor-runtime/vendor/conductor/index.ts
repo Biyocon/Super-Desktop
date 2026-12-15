@@ -64,7 +64,15 @@ export type {
   ReportDeliverable,
   SkippedGateRecord,
 } from './types.ts'
-export { admitIntake, admittedRoute, captureIntakeMaterial, CONDUCTOR_ENTRIES, contentHash, reportProducer } from './intake.ts'
+export { admitIntake, admittedRoute, analysisReworkTarget, captureIntakeMaterial, CONDUCTOR_ENTRIES, contentHash, reportProducer } from './intake.ts'
+export { admitRunRequest, normalizedStringList, prepareRunRequest } from './run-request.ts'
+export { CONDUCTOR_PROCESS_MODEL_VERSION, CONDUCTOR_PROCESS_RECORD_FORMAT, conductorProcessModel, conductorProcessProfiles, describeConductorProcess } from './process-model.ts'
+export type { ConductorDeliverableKind, ConductorProcessDescription, ConductorProcessModel, ConductorProcessProfile, ConductorProcessSkip, ConductorProcessStep, ConductorReworkEdge, ConductorReworkOutcome, ConductorStepMode } from './process-model.ts'
+export { CONDUCTOR_GATE_QUESTIONS_VERSION, conductorGateQuestions } from './gate-questions.ts'
+export { CONDUCTOR_INTAKE_CONTRACT_VERSION, CONDUCTOR_RUN_REQUEST_PARAMETERS, conductorIntakeContract } from './intake-contract.ts'
+export type { ConductorIntakeContract } from './intake-contract.ts'
+export type { ConductorGateQuestion, ConductorLocalizedText } from './gate-questions.ts'
+export type { AdmittedRunRequest, ConductorRunRequest, PreparedRunRequest } from './run-request.ts'
 export { currentAuditHash, reportHash } from './analysis.ts'
 export { buildCriticInput } from './analysis-materials.ts'
 export { validateAnalysisChallenge } from './analysis-challenge.ts'
@@ -100,10 +108,29 @@ export { executionBaselineHash, executionEffectProfile, nextQualityCycle, snapsh
 export { isValidRunId, mintRunId } from './run-id.ts'
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionEventType } from '@deepseek-ai/dsh-session'
 import { conductorChildrenProjection } from './child-projection.ts'
 import { conductorUnavailableRunsProjection } from './run-availability.ts'
 export { conductorChildrenProjection }
 export { conductorUnavailableRunsProjection }
+
+/** Required Conductor event declarations admitted only by the installed host plugin. */
+export const CONDUCTOR_SESSION_EVENT_TYPES = [
+  'conductor/checkpoint',
+  'conductor/child',
+  'conductor/owner-question-created',
+  'conductor/owner-response-recorded',
+  'conductor/owner-continuation-consumed',
+  'conductor/owner-terminal-rejection',
+  'conductor/owner-response-acknowledged',
+] as const satisfies readonly SessionEventType[]
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Available only after the Conductor plugin owns both replay projections. */
+    conductorPresentation: true
+  }
+}
 
 /** Projection service required for persistent Conductor child catalogs. */
 export const inject = ['sessionProjections']
@@ -115,4 +142,5 @@ export const inject = ['sessionProjections']
 export function apply(ctx: Context): void {
   ctx.sessionProjections.register(conductorChildrenProjection)
   ctx.sessionProjections.register(conductorUnavailableRunsProjection)
+  ctx.provide('conductorPresentation', true)
 }

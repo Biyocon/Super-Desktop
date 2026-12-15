@@ -8,6 +8,8 @@ export type SessionId = Branded<"SessionId">;
 // Minimal structural surfaces used by upstream exported session-log helpers.
 // Desktop does not instantiate these Harness services; no runtime shim ships.
 export interface SessionEventMap { "session/end-seed": unknown }
+/** Event keys, as upstream: the engine augments SessionEventMap with its own events. */
+export type SessionEventType = keyof SessionEventMap;
 export type SessionEvent = {
   [K in keyof SessionEventMap]: { type: K; data: SessionEventMap[K] }
 }[keyof SessionEventMap];
@@ -26,6 +28,8 @@ export interface ProjectionDefinition<K extends string, S> {
 }
 export interface Context {
   sessionProjections: { register(definition: unknown): void };
+  // Typed for the engine's plugin entry point; Desktop never calls that entry point.
+  provide(name: string, value?: unknown): void;
 }
 export interface ToolExecution {
   name: string;

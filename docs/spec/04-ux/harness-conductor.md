@@ -31,6 +31,10 @@ IDs. Multi-entry fields use one item per line. Paths are repository-relative,
 use `/`, and cannot contain wildcards, parent traversal, aliases or `.git`.
 Main, runtime and host independently validate the submitted mandate; the renderer
 cannot choose an executable, container image, project path or provider credential.
+Each input material path is read completely through the host Read tool and stored
+as the file's lines joined by LF, without the Read header, line-number prefixes or
+a terminal newline, so engine-owned excerpts for a cited line N contain file line N. A truncated,
+clipped, malformed or empty read refuses the entry (`CONDUCTOR_MATERIAL_INCOMPLETE`).
 
 The initial fixed catalog is `node-tests`, using a cached digest-pinned Linux
 Node image with `/usr/local/bin/node --test --test-isolation=none`. It does not
@@ -45,6 +49,26 @@ Read permission. Existing ordinary chat work and another active Conductor entry
 block a competing start. The host remains authoritative even if UI metadata is
 stale.
 
+## Start at The Conductor
+
+Every run starts at The Conductor. After the mandate and material are captured,
+and before any run exists, The Conductor makes one call without tools and with
+exact context. Its instructions and selection fields come from the pinned
+engine's intake contract (D8), not from a Desktop copy. It returns purpose,
+entry (Detective, Strategist or Devil's Advocate), the analysis deliverable,
+a rationale, its scope sources and any plan the owner supplied. The owner's purpose is authority: a
+different purpose is refused (`CONDUCTOR_INTAKE_PURPOSE_MISMATCH`), and the
+selection cannot add paths, criteria or constraints. The engine's shared
+run-request validation admits the selection; a refused selection or invalid
+output creates no run (`CONDUCTOR_INTAKE_SELECTION_INVALID`,
+`CONDUCTOR_INTAKE_OUTPUT_INVALID_JSON`). Cancelling the pending entry also
+cancels this call. The exact response, model and usage are saved with the
+run's intake and never replayed on reopen or resume.
+
+The run view shows where the run started, the deliverable, The Conductor's
+reason and the exact response. A run saved before this change keeps its fixed
+Detective entry and is labelled as such.
+
 ## Process and evidence
 
 The selected run shows its actual host lifecycle, engine status, current stage
@@ -53,6 +77,23 @@ transition is explanatory; it cannot advance the engine. Engine provenance shows
 the source revision, runtime version, MIT license, format 5 and artifact hashes.
 Missing or incompatible engine artifacts give a visible blocking message. There
 is no fallback to ordinary model conversation.
+
+The process view draws the run's profile (purpose, entry and deliverable) from
+the pinned engine's process model (D7), not from a Desktop copy of roles or gates.
+Each step shows its gate, role portrait, mode, deliverable kind (D3, a display
+label only), the gate's question and expected deliverable from the engine's
+gate-question table (D4) and where each defect class returns or escalates. Gate
+text is shown in Chinese for Chinese interfaces and in English otherwise; Danish
+exists in the table but is not a shipped interface language. A step is marked
+passed only when a recorded gate decision passed it, and the connector after it
+is drawn as passed only then; a completed worker alone never marks a step. At
+analysis Gate C the producer and the critic are separate steps, told apart by the
+record's analysis mode. The step the run is on is current even if it passed
+before: a rework that returns to it is being redone, and later steps show as
+pending until they pass again. The
+current step carries `aria-current="step"` and a larger portrait of the active
+role (#56). Stages the profile skips are listed with the engine's reason. The view
+only reads the record format the model describes (format 5).
 
 Workers come only from acknowledged dispatch records. Each card keeps role,
 worker identity, dispatch identity, task, mode, input hash, lifecycle and raw

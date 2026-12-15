@@ -16,12 +16,35 @@ runtime evidence.
 ## Decision
 
 Reuse the unchanged MIT-licensed Harness Conductor driver at source revision
-`879ab27bdd22203675d6f0cc678652779fc089cd` (package `0.1.0-rc.7`, record format 5).
+`3756a4953d074f2f39ccd02a7884b827128a7a46` (record format 5), the source of the
+released Conductor plugin 0.1.0-rc.8. Its packages keep version `0.1.0-rc.7`, as
+in the plugin release; the revision and file hashes identify the engine. On
+15 December 2026 it replaced the released rc.7 revision
+`e7f3918e214e509a9e8e453e751bd9e085407c2d`, which on 13 December had replaced
+`879ab27bdd22203675d6f0cc678652779fc089cd`. The rc.8 sources add read-only process
+exports (process model, gate questions and intake contract) and shared run-request
+validation, and route rework through shared functions. Record format 5 and gate
+behaviour are unchanged; this pin alone does not use the new exports.
 Vendor only tracked engine sources and the existing capability/path guards with
 an exact file/hash manifest and the copyright notice. Build from these sources,
 not an ignored developer `lib` directory. Ordinary builds must not consult a
 private checkout or fetch a floating runtime. Missing/incompatible artifacts fail
 visibly; there is no generic-chat fallback.
+
+The Conductor chooses each run's entry (D8). After mandate and material capture,
+the adapter makes one tool-less, exact-context provider call with the engine's
+intake contract, then admits the answer through the engine's shared run-request
+validation. The owner's purpose is fixed authority; the selection may only choose
+entry, deliverable and sources. A refused selection creates no run. This call
+precedes the run journal, so its exact response, model and usage are stored in
+the immutable intake record instead of a dispatch receipt; reading or resuming
+history never repeats it.
+
+The run view's process comes from the engine's process model and gate-question
+table, keyed by the admitted profile and read only for record format 5. The
+projection derives each step's state from recorded gate decisions alone, so the
+view cannot pass a step the engine did not pass and needs no Desktop copy of
+roles, gates or rework rules.
 
 A separate Node adapter owns specialist dispatch and external service boundaries.
 Harness owns admission, report validation, gate decisions, prerequisite order,

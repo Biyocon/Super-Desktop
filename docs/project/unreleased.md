@@ -10,6 +10,25 @@
   source lineage and cleanup; reading/reopening history never replays execution.
 - Remove misleading builtin-to-specialist portrait aliases and unused role
   placeholders from ordinary Tasks without losing identities or resumed chains.
+- Capture input material as the file's lines joined by LF instead of the host
+  Read window (`[path#TAG]` header and `N:` prefixes), so critic excerpts for a
+  cited line N show file line N. Malformed or empty windows are refused.
+- Pin the released Harness rc.7 (`e7f3918e21`) instead of the earlier rc.7
+  revision `879ab27bdd`. The vendored engine differs only by its host-plugin event
+  declaration; gate behaviour and record format 5 are unchanged.
+- Show each run's process from the engine's process model (D7): its steps,
+  gate questions and expected deliverables (D4), deliverable kinds (D3) and
+  rework routes. A step and its connector show as passed only with a recorded
+  passing gate decision; the current step highlights the active role (#56).
+- Start every run at The Conductor (D8): one tool-less call chooses entry,
+  deliverable and sources from the pinned engine's intake contract, the engine's
+  shared run-request validation admits it, and the owner's purpose cannot be
+  changed. The run view shows the chosen entry, reason and exact response;
+  older runs keep their fixed Detective entry.
+- Pin the engine of the released Conductor plugin 0.1.0-rc.8 (`3756a4953d`).
+  It adds read-only process exports and shared run-request validation that later
+  changes use for the process view and The Conductor's own intake. Its packages
+  keep version 0.1.0-rc.7; gate behaviour and record format 5 are unchanged.
 - UI has nine locale catalogs. Local API-chain, real Docker verification,
   component/controller and isolated native whole-app checks pass. Final committed
   candidate/fork qualification remains required. No live-model acceptance is claimed.

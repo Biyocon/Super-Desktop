@@ -9,7 +9,7 @@ import { implementationRun, envelope, dispatcher } from "./fixtures.mjs";
 test("public built package uses the pinned shared engine and retains bundled MIT notices", async () => {
   for (const entry of [createDispatcher, captureMandate, createQualityCatalog, createQualityRunner]) assert.equal(typeof entry, "function");
   const provenance = JSON.parse(readFileSync(new URL("../dist/provenance.json", import.meta.url), "utf8"));
-  assert.equal(provenance.revision, "879ab27bdd22203675d6f0cc678652779fc089cd");
+  assert.equal(provenance.revision, "3756a4953d074f2f39ccd02a7884b827128a7a46");
   assert.equal(provenance.packageVersion, "0.1.0-rc.7");
   for (const [name, hash] of Object.entries(provenance.artifacts)) {
     assert.equal(createHash("sha256").update(readFileSync(new URL(`../dist/${name}`, import.meta.url))).digest("hex"), hash);

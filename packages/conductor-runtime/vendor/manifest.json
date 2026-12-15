@@ -1,5 +1,5 @@
 {
-  "revision": "879ab27bdd22203675d6f0cc678652779fc089cd",
+  "revision": "3756a4953d074f2f39ccd02a7884b827128a7a46",
   "license": "MIT",
   "packageVersion": "0.1.0-rc.7",
   "files": [
@@ -12,8 +12,8 @@
     {
       "source": "packages/conductor/conductor/src/analysis-challenge.ts",
       "path": "conductor/analysis-challenge.ts",
-      "bytes": 9544,
-      "sha256": "ad2d8845478547c7895bf11cdcca19cfb8c00d9c123768949c2d3bbbf87045c1"
+      "bytes": 10530,
+      "sha256": "e7ee925ab9097988250b9d385326d48845585565d392ff57cfb4ea4294c485a9"
     },
     {
       "source": "packages/conductor/conductor/src/analysis-materials.ts",
@@ -24,14 +24,14 @@
     {
       "source": "packages/conductor/conductor/src/analysis-persistence.ts",
       "path": "conductor/analysis-persistence.ts",
-      "bytes": 15143,
-      "sha256": "37ba99113c3465b4fba003ee3510f196476cbb19db9bd574238fcdde9bf83eb6"
+      "bytes": 15153,
+      "sha256": "3181ca480b3fb133966811eccb763916e60dce730944a27c698af29875acb64b"
     },
     {
       "source": "packages/conductor/conductor/src/analysis.ts",
       "path": "conductor/analysis.ts",
-      "bytes": 21408,
-      "sha256": "fc75a2fc49f1fc46b86592ad11ae1f3c053573c3a38d9cb4e787f497788221f2"
+      "bytes": 22631,
+      "sha256": "a4bf62cf7d5ab062fa577faaaa9d0ebd36bdfb211396aa84b4885eabd126b817"
     },
     {
       "source": "packages/conductor/conductor/src/child-projection.ts",
@@ -48,14 +48,26 @@
     {
       "source": "packages/conductor/conductor/src/drive.ts",
       "path": "conductor/drive.ts",
-      "bytes": 34462,
-      "sha256": "7bebfae49651439f9ba95759d37d59371f9983c02dff748417d68829bdbae884"
+      "bytes": 33965,
+      "sha256": "25450536eafc759f2aea652558b288b9158794c6d70ec274a9dfe4f18f80303a"
+    },
+    {
+      "source": "packages/conductor/conductor/src/gate-questions.ts",
+      "path": "conductor/gate-questions.ts",
+      "bytes": 7110,
+      "sha256": "c3a5716c6fe73f0a918d6bf4fe00333f59ade8d9232418275d6023f4120f3ed6"
     },
     {
       "source": "packages/conductor/conductor/src/index.ts",
       "path": "conductor/index.ts",
-      "bytes": 4570,
-      "sha256": "04b2014aacfe7402521599f38e1a6a808a62b6f7b35b75c1b739aac1ea531195"
+      "bytes": 6326,
+      "sha256": "259a015c9d9a317f9efa37fd276ebe30bab2bf95d92db6ba89af963fb98292fd"
+    },
+    {
+      "source": "packages/conductor/conductor/src/intake-contract.ts",
+      "path": "conductor/intake-contract.ts",
+      "bytes": 5855,
+      "sha256": "3d4935a0e5164d535e8e566524e236858d5d99d3804a93e2a58586627ac6289f"
     },
     {
       "source": "packages/conductor/conductor/src/intake-history.ts",
@@ -66,8 +78,8 @@
     {
       "source": "packages/conductor/conductor/src/intake.ts",
       "path": "conductor/intake.ts",
-      "bytes": 14464,
-      "sha256": "f8d45b4656daac8194ceca66b0169b5b303e7d78be6a9a6c6b3421886a638d99"
+      "bytes": 15239,
+      "sha256": "ff4a3c222148388378a5b16b8c1cee7101702200b69d8430bd8c303ead52ae0c"
     },
     {
       "source": "packages/conductor/conductor/src/invariant.ts",
@@ -100,6 +112,12 @@
       "sha256": "7a7477ea5b8049b4d34f3060c3bf2a3dfb0df52153ec010e022bec5f5d166e73"
     },
     {
+      "source": "packages/conductor/conductor/src/process-model.ts",
+      "path": "conductor/process-model.ts",
+      "bytes": 9704,
+      "sha256": "6ce9a57e33fb9cfe7c38aeab7a5b2b718814a58b9f54440f25f873fd9c62e873"
+    },
+    {
       "source": "packages/conductor/conductor/src/quality.ts",
       "path": "conductor/quality.ts",
       "bytes": 2453,
@@ -114,8 +132,8 @@
     {
       "source": "packages/conductor/conductor/src/routing.ts",
       "path": "conductor/routing.ts",
-      "bytes": 4853,
-      "sha256": "cc69a1caf6cf60802922d5a25c0047892a67efe3e5b0c8250d02980c85ef8a71"
+      "bytes": 5689,
+      "sha256": "cfc91930d38d8f7bbfe10233887a7417d62042291a09aa8d8169a0f4cd25caf3"
     },
     {
       "source": "packages/conductor/conductor/src/run-availability-types.ts",
@@ -136,10 +154,16 @@
       "sha256": "edde37579752bcf779bd2f12e388a20abd977987cc31f9c2f5c04204740a26ef"
     },
     {
+      "source": "packages/conductor/conductor/src/run-request.ts",
+      "path": "conductor/run-request.ts",
+      "bytes": 5182,
+      "sha256": "1360f455378243b73240c1d4324d55643170b1bd97fe5fc51ac1487f768f64c5"
+    },
+    {
       "source": "packages/conductor/conductor/src/state.ts",
       "path": "conductor/state.ts",
-      "bytes": 25831,
-      "sha256": "9e82dc7eaddf80ced45314fdd0f9c72f60d33eb6c9f9999123fc367df8b5f499"
+      "bytes": 25815,
+      "sha256": "0f4efd562c7f07657b6075054bce05ec35a5b2e239bf6eaa406f11057f4e896b"
     },
     {
       "source": "packages/conductor/conductor/src/types.ts",

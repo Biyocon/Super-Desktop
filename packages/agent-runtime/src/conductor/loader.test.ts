@@ -15,14 +15,14 @@ function fixture(check: (root: string, resolve: () => string) => void) {
       writeFileSync(join(root, name), content);
       artifacts[name] = createHash("sha256").update(content).digest("hex");
     }
-    writeFileSync(join(root, "provenance.json"), JSON.stringify({ revision: "879ab27bdd22203675d6f0cc678652779fc089cd", packageVersion: "0.1.0-rc.7", license: "MIT", artifacts }));
+    writeFileSync(join(root, "provenance.json"), JSON.stringify({ revision: "3756a4953d074f2f39ccd02a7884b827128a7a46", packageVersion: "0.1.0-rc.7", license: "MIT", artifacts }));
     check(root, () => pathToFileURL(join(root, "engine.mjs")).href);
   } finally { rmSync(root, { force: true, recursive: true }); }
 }
 
 describe("Conductor optional engine loader", () => {
   it("verifies the actual pinned shared artifacts and licenses", () => {
-    expect(inspectEngine()).toMatchObject({ revision: "879ab27bdd22203675d6f0cc678652779fc089cd", version: "0.1.0-rc.7", license: "MIT", recordFormat: 5 });
+    expect(inspectEngine()).toMatchObject({ revision: "3756a4953d074f2f39ccd02a7884b827128a7a46", version: "0.1.0-rc.7", license: "MIT", recordFormat: 5 });
   });
   it("reports an unavailable engine without trying a normal chat fallback", () => {
     expect(() => inspectEngine(() => { throw new Error("Owned missing module"); })).toThrow("ENGINE_UNAVAILABLE");
