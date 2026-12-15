@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { ConductorConsentRequest, ConductorHistory, ConductorStage } from "@pi-desktop/shared";
+import type { ConductorConsentRequest, ConductorHistory, ConductorLocalizedText, ConductorProcessView, ConductorStage } from "@pi-desktop/shared";
 import { CONDUCTOR_ROLES, roleAvatarUrl, type ConductorRole } from "../../components/AgentAvatar";
 import { Badge, Button, Panel } from "../../components/ui";
 
@@ -31,6 +31,37 @@ function Value({ label, children }: { label: string; children: ReactNode }) {
 function Lines({ items }: { items: string[] }) {
   const { t } = useTranslation();
   return items.length ? <ul>{items.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul> : <span>{t("conductor.none")}</span>;
+}
+/** Gate questions exist in English, Danish and Chinese; other UI languages read English. */
+function localized(text: ConductorLocalizedText, language: string): string {
+  return language.startsWith("zh") ? text.zh : language.startsWith("da") ? text.da : text.en;
+}
+/** The run's process from the engine's model. A step shows as passed only with a recorded passing gate decision. */
+function Process({ process }: { process: ConductorProcessView }) {
+  const { t, i18n } = useTranslation();
+  return <section className="conductor-process" aria-label={t("conductor.process")}>
+    <h4>{t("conductor.process")}</h4>
+    <p>{t("conductor.processHint")}</p>
+    <ol>{process.steps.map((step, index) => <li key={`${step.stage}-${step.mode}`} data-step-state={step.state}
+      className={step.state === "current" ? "conductor-step conductor-step-active" : "conductor-step"} aria-current={step.state === "current" ? "step" : undefined}>
+      {index > 0 && <span className="conductor-edge" data-edge-passed={process.steps[index - 1]?.state === "passed"} aria-hidden="true">↓</span>}
+      <div className="conductor-step-head">
+        <strong>{t("conductor.gate", { gate: step.gate })}</strong><Stage stage={step.stage} />
+        <Badge>{t(`conductor.stepStates.${step.state}`)}</Badge>
+        <span>{t(`conductor.modes.${step.mode}`)} · {t(`conductor.deliverableKinds.${step.deliverable}`)}</span>
+      </div>
+      {step.question && <p>{localized(step.question, i18n.language)}</p>}
+      <ConductorDisclosure title={<>{t("conductor.details")} · {t("conductor.gate", { gate: step.gate })} · {t(`conductor.roles.${step.stage}`)}</>}><dl>
+        {step.expected && <Value label={t("conductor.expectedDeliverable")}>{localized(step.expected, i18n.language)}</Value>}
+        <Value label={t("conductor.reworkEdges")}>{step.rework.length ? <ul>{step.rework.map(edge => <li key={edge.defect}>{edge.target
+          ? t("conductor.reworkTo", { defect: edge.defect, stage: t(`conductor.roles.${edge.target}`) })
+          : t("conductor.reworkEscalates", { defect: edge.defect })}</li>)}</ul> : t("conductor.none")}</Value>
+      </dl></ConductorDisclosure>
+    </li>)}</ol>
+    {!!process.skips.length && <ul className="conductor-skips">{process.skips.map(skip => <li key={skip.gate}>
+      {t("conductor.gate", { gate: skip.gate })} · {t(`conductor.roles.${skip.stage}`)} · {t(`conductor.skipReasons.${skip.reason}`)}
+    </li>)}</ul>}
+  </section>;
 }
 function Consent({ request, busy, onAnswer }: { request: ConductorConsentRequest; busy: boolean; onAnswer: (request: ConductorConsentRequest, approve: boolean) => void }) {
   const { t } = useTranslation();
@@ -98,6 +129,7 @@ export function ConductorRunView({ history, busy, engineAvailable, onResume, onC
         <Value label={t("conductor.coordinator")}>{projection.entry.modelId}</Value>
         <Value label={t("conductor.output")}><pre>{projection.entry.response}</pre></Value>
       </dl></ConductorDisclosure>}
+      {projection.process && <Process process={projection.process} />}
       <h4>{t("conductor.workers")}</h4>
       {!projection.workers.length && <p>{t("conductor.noWorkers")}</p>}
       <div className="conductor-workers">{projection.workers.map(worker => <Panel key={worker.dispatchId}>
@@ -128,7 +160,7 @@ export function ConductorRunView({ history, busy, engineAvailable, onResume, onC
       </ConductorDisclosure>)}
       <h4>{t("conductor.reports")}</h4>
       {!projection.reports.length && <p>{t("conductor.noReports")}</p>}
-      {projection.reports.map(report => <ConductorDisclosure key={report.id} title={<>{t(`conductor.reportKinds.${report.kind}`)} · <Stage stage={report.stage} /> · {report.id}</>}><pre>{report.body}</pre></ConductorDisclosure>)}
+      {projection.reports.map(report => <ConductorDisclosure key={report.id} title={<>{t(`conductor.reportKinds.${report.kind}`)} · <Stage stage={report.stage} />{report.deliverable && <> · {t(`conductor.deliverableKinds.${report.deliverable}`)}</>} · {report.id}</>}><pre>{report.body}</pre></ConductorDisclosure>)}
       {!!projection.diagnostics.length && <ConductorDisclosure title={t("conductor.diagnostics")}><pre>{JSON.stringify(projection.diagnostics, null, 2)}</pre></ConductorDisclosure>}
     </>}
     {!!history.resourceIssues.length && <div role="alert"><h4>{t("conductor.diagnostics")}</h4><pre>{JSON.stringify(history.resourceIssues, null, 2)}</pre></div>}

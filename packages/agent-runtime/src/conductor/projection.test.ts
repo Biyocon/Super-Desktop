@@ -104,4 +104,29 @@ describe("observational Harness projection", () => {
     source.intake = { selection: { response } };
     expect(() => projectEntry(source)).toThrow("CONDUCTOR_PROJECTION_INVALID");
   });
+  it("draws the run's profile from the engine model and passes a step only on a recorded gate decision", () => {
+    const source = loaded();
+    const completedWorker = [receipt("dispatch-start", 1), receipt("dispatch-end", 2, "one", "worker-one", { status: "completed", response: { status: "ready" } })];
+    let process = projectConductor(source, completedWorker).process;
+    expect(process?.steps.map(step => [step.stage, step.gate, step.mode, step.deliverable, step.state])).toEqual([
+      ["detective", "A", "producer", "report-candidate", "current"],
+      ["devils-advocate", "C", "critic", "analysis-challenge", "pending"],
+      ["auditor", "E", "specialist", "audit", "pending"],
+      ["arbiter", "G", "specialist", "report-decision", "pending"],
+    ]);
+    expect(process?.skips.map(skip => [skip.gate, skip.reason, skip.recorded])).toEqual([["B", "profile-not-applicable", false], ["D", "profile-not-applicable", false], ["F", "profile-not-applicable", false]]);
+    expect(process?.steps[0]?.question?.en).toMatch(/\?$/);
+    expect(process?.steps[0]?.rework.every(edge => edge.target === "detective" || edge.target === undefined)).toBe(true);
+    const pass = { kind: "evaluated", gate: "A", stage: "detective", decision: "pass", basis: ["Recorded"], evidenceReviewed: [], stateUpdate: "advance" };
+    source.checkpoint = { ...source.checkpoint, currentStage: "devils-advocate", history: [pass] } as unknown as typeof source.checkpoint;
+    process = projectConductor(source, completedWorker).process;
+    expect(process?.steps.map(step => step.state)).toEqual(["passed", "current", "pending", "pending"]);
+    expect(projectConductor(source, []).reports.every(report => report.deliverable === undefined || typeof report.deliverable === "string")).toBe(true);
+  });
+  it("labels saved reports with the deliverable of their process step", () => {
+    const source = loaded();
+    const candidate = { producer: "detective", hash: "h", candidate: { version: "v1" } };
+    source.checkpoint = { ...source.checkpoint, reportCandidates: [candidate] } as unknown as typeof source.checkpoint;
+    expect(projectConductor(source, []).reports.find(report => report.kind === "candidate")?.deliverable).toBe("report-candidate");
+  });
 });

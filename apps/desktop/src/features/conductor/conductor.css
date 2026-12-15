@@ -54,3 +54,12 @@
 .conductor-entry fieldset { min-width: 0; display: grid; gap: 12px; margin: 12px 0; }
 .conductor-entry legend { font-weight: var(--font-weight-semibold); }
 .conductor-entry ul, .conductor-detail ul { list-style: disc; padding-inline-start: 20px; }
+.conductor-process ol { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
+.conductor-step { padding: 8px 12px; border: 1px solid var(--ds-border-default); border-radius: 8px; }
+.conductor-step[data-step-state="passed"] { border-inline-start-width: 4px; }
+.conductor-step-active { border: 2px solid var(--ds-text-primary); }
+.conductor-step-active .agent-avatar { width: 48px; height: 48px; }
+.conductor-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.conductor-edge { display: block; text-align: center; color: var(--ds-text-secondary); }
+.conductor-edge[data-edge-passed="true"] { color: var(--ds-text-primary); font-weight: var(--font-weight-semibold); }
+.conductor-skips { list-style: disc; padding-inline-start: 20px; color: var(--ds-text-secondary); }
