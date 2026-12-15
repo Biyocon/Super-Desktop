@@ -6,13 +6,13 @@ This is local-fixture evidence, not live-model acceptance. The unchanged MIT
 Harness engine is revision `3756a4953d074f2f39ccd02a7884b827128a7a46`, the source
 of the released Conductor plugin 0.1.0-rc.8, whose packages keep version
 `0.1.0-rc.7`; record format 5. Committed candidate
-`104f17142874b4c1b796ecc1558a85ce06659862` (tree
-`629638a72ca921c9673e7b7e3dc198dd2c73df41`) on main
-`4d9fec9b9283afad4c132d27ddc8d2d29dbb9b43` (tree
-`777e674b218483b799723f88943b12f470deadbe`) passed native acceptance with a clean
-worktree on 15 December 2026. Earlier receipts covered the released rc.7 revision
-`e7f3918e21` on candidate `43420faa5a` and revision `879ab27bdd` on candidate
-`0aa2c6b766`. The current [redacted receipt](../../evidence/harness-conductor/candidate.json)
+`c327c58ba4bd847bb5082e1a29df578ff26617f3` (tree
+`0c7ceddf1ef4d4402eb39620c9e6407b5daadf56`), where The Conductor chooses the
+entry (D8), on main `17b48f97108e7b32f8f8d18b2ecf2e5937115520` (tree
+`156ca9af04152a9ef005287acdf8ca619263a8e1`) passed native acceptance with a clean
+worktree on 15 December 2026. Earlier receipts covered the rc.8 pin on candidate
+`104f17142`, the released rc.7 revision `e7f3918e21` on candidate `43420faa5a` and
+revision `879ab27bdd` on candidate `0aa2c6b766`. The current [redacted receipt](../../evidence/harness-conductor/candidate.json)
 pins measured hashes and no-replay outcomes. Final PR integration and normal
 fork landing are recorded separately; local acceptance is not remote delivery.
 
@@ -30,7 +30,7 @@ execution of every negative backend scenario.
 
 | Contract | Observed proof | Coverage boundary |
 | --- | --- | --- |
-| 1. One engine and explicit entry | `scripts/e2e-harness-conductor.mjs` starts analysis and implementation from actual shipped form input, through preload/main/provider resolution/sidecar/Harness/Rust and back to chat. `desktop-api.acceptance.mjs` exercises the same internal chain with only the Electron IPC boundary fixture. Package/loader tests check pin, license, hashes and strict declarations. | Missing/tampered engine is exercised by actual bundle/API accepts; visible blocking/no fallback by `conductor-ui.test.mjs`. No live-model quality claim. |
+| 1. One engine and explicit entry | `scripts/e2e-harness-conductor.mjs` starts analysis and implementation from actual shipped form input, through preload/main/provider resolution/sidecar/Harness/Rust and back to chat. Each run begins with exactly one Conductor intake call before the first specialist; its saved choice matches the engine admission and is visible in the run view (D8). `desktop-api.acceptance.mjs` exercises the same internal chain with only the Electron IPC boundary fixture. Package/loader tests check pin, license, hashes and strict declarations. | Missing/tampered engine is exercised by actual bundle/API accepts; visible blocking/no fallback by `conductor-ui.test.mjs`. No live-model quality claim. |
 | 2. Correct identities | Native acceptance verifies all eight contractual titles and existing portrait hashes, Emperor=user, no invented Ralph, four actual analysis and seven implementation workers. `agent-avatar.test.mjs`, `conductor-cards.test.mjs` and topology/transcript/budget tests cover builtins, unknown/prototype names, repeated and resumed Tasks. | Portraits do not confer authority; optional Ralph is shown only if actually dispatched. |
 | 3. Actual A–G and rework | Native/API implementation performs a harmless write and actual separate D/E Node assertions; analysis explicitly skips B/D/F. Motor `engine.test.mjs`, `analysis.test.mjs`, `rework.test.mjs` execute unchanged `drive()`, including plan/design versus implementation repair and fresh authorization after plan invalidation. | NO-GO in pinned format 5 is the actual Gate-G escalation record, not an invented missing `run.decision`. Projection tests reject worker-prose imitations. |
 | 4. Mandate and rights | Native Gate-C approval is separate from existing Rust Write allow-once; the file remains unchanged until the latter. Actual `host-tools.acceptance.mjs`, source/lease Rust tests, mandate/quality/dispatcher/consent/provider tests enforce scope, source and evidence lineage. | GO grants no commit, push, merge, deployment or publishing permission. Quality catalog is fixed and narrow, not arbitrary shell support. |
